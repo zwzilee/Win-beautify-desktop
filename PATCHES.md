@@ -96,8 +96,17 @@ START phase=services-done ms=4469
 
 ## 三、仍未闭环
 
-- **奇安信安盾信任目录**：`D:\QiAnXin\QAXSecurity\DB\dstrustedzone.db`（SQLite，表 `DSTRUSTITEM`）
-  被服务独占，`QAXDefender` 受自我保护保护无法停止，写入拒绝访问；安装目录无 trust CLI；
-  UI 为 Qt5，UIA 不可自动化。只能人工在奇安信界面「信任区 → 添加目录」加入本程序目录。
+- **奇安信安盾信任目录 —— 该部署里根本没有这个功能**（已取证，非操作受阻）：
+  - 配置项 `D:\QiAnXin\QAXSecurity\config\Values\values.base.xml` 里
+    `<Item Key="DIM.AVTrustZone.exe" Value="false"/>`，同时 `app.avtrustzone` 指向的
+    `AVTrustZone.exe`、`module.qaxtrust` 的 `QAXTrust.dll`、`module.trustsdk` 的 `trustsdk.dll`
+    三个文件在安装目录里**都不存在**（`Test-Path` 全为 False），只剩数据库
+    `DB\dstrustedzone.db`（12,288 B，表 `DSTRUSTITEM` 0 行）和两个未被加载的 dll。
+    也就是说安盾 OEM/精简部署裁掉了信任区，UI 里没有这个入口，加不进去。
+  - 主界面 UI 是 Qt5（`QAXSecurity.exe`，窗口 class `Qt5QWindowIcon`），UIA 子树
+    `descendants=0`，无无障碍桥，坐标点击也无处可点。
+  - 实际是否需要：全盘检索 `D:\QiAnXin\QAXSecurity` 下所有 `*.log/*.txt/*.json`，
+    命中 `GlassBoard` 的记录 **0 条**，本程序多次启动/构建/运行均未被拦截。
+    结论是这个信任目录不是必须的，属于预防性设置。
 - **WSC 里的 McAfee 残留 provider 键**（`HKLM\SOFTWARE\Microsoft\Security Center\Provider\Av\{0BE13B34-...}`）：
   管理员与 SYSTEM 均被拒（受保护键），不影响功能，仅安全中心可能仍显示一条 McAfee 记录。
