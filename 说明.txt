@@ -1,0 +1,12 @@
+GlassBoard-Source v0.9.20.0 便携版
+
+【运行】解压后双击 GlassBoard.exe 即可，无需安装。
+【桌面快捷方式】右键 GlassBoard.exe → 发送到 → 桌面快捷方式，即可从桌面启动（也可让 AI 帮忙创建）。
+【首次启动】会询问是否导入推荐配置（DefaultConfig.json），仅导入外观与布局，不影响已有设置。
+【配置数据】保存在 %LocalAppData%\GlassBoard，删除本目录不会丢配置。
+
+【音乐组件】依赖系统媒体会话（GSMTC），音乐软件需开启“信息同步 / 媒体信息”相关选项；
+lib\NPSMLib.dll 提供进度条、封面等补充能力，请勿删除。
+
+【更新】设置 → 通用 → 检查更新（托盘菜单也有），一键在线升级；也可以到 GitHub 拉取本仓库覆盖整个文件夹（根目录就是便携版，无需编译）。
+仓库：https://github.com/llm147369/GlassBoard-Source

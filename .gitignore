@@ -1,0 +1,6 @@
+﻿# GlassBoard 便携版产物
+*.log
+session.log
+error.log
+failures.log
+*.pdb
