@@ -1,0 +1,1093 @@
+using System;
+using System.ComponentModel;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Threading.Tasks;
+
+namespace GlassBoard;
+
+public class GlassWindow : Window
+{
+	protected Grid Root = new Grid();
+
+	protected Border Surface = new Border();
+
+	protected Grid ContentGrid = new Grid();
+
+	protected bool LightTheme;
+
+	protected double GlassPercent = 72.0;
+
+	// 软件渲染（RenderCapability.Tier < 2）时整窗阴影/背景模糊极贵，自动降级保证动画流畅
+	private static readonly bool SlowRender = (RenderCapability.Tier >> 16) < 2;
+
+	// 阴影效果实例复用：每次打开面板不再重建 Effect（重建会强制整窗重新栅格化，造成首帧卡顿）
+	private DropShadowEffect surfaceShadow;
+
+	protected BitmapImage cachedBackdrop;
+
+	protected string backdropKey = "";
+
+	private string materialSig = "";
+
+	private double lastGlassPercent = -1.0;
+
+	private bool glassApplied;
+
+	protected bool MotionEnabled = true;
+
+	// 主动隐藏的通行证：游戏模式等主动 Hide() 前先置位；外部广播（显示桌面等）引发的
+	// WM_SHOWWINDOW(hide) 没有通行证一律拦截，防止 Dock/组件被系统藏掉。
+	internal bool ExternalHideAllowed;
+
+	// 窗口正在关闭（Close 流程会先走 WM_SHOWWINDOW(hide)）；此状态下外部隐藏拦截放行，
+	// 否则控制中心这类“关闭即销毁”的面板会关不掉。
+	private bool windowClosing;
+
+	internal void HideWithConsent()
+	{
+		ExternalHideAllowed = true;
+		Hide();
+	}
+
+	protected double MotionLevel = 1.0;
+
+	protected double BlurRadius = 18.0;
+
+	protected double EdgeStrength = 1.0;
+
+	protected MaterialOptions CurrentMaterial = new MaterialOptions();
+
+	protected int AccentIndex;
+
+	// 背景填充是否掺入强调色（12% 混色）：Dock / 大面板 / 组件背景均不掺色（统一模式下三处外观一致），
+	// 强调色只用于文字、图标与大面板内界面元素
+	protected virtual int AccentForFill => AccentIndex;
+
+	protected double MaterialBlur
+	{
+		get
+		{
+			// Apple 玻璃等预设自带专属模糊半径（BlurOverride>0）：覆盖"种类×窗口模糊"的默认计算
+			if (CurrentMaterial.BlurOverride > 0.0)
+			{
+				return CurrentMaterial.BlurOverride;
+			}
+			if (CurrentMaterial.Kind != 1)
+			{
+				if (CurrentMaterial.Kind != 2)
+				{
+					return BlurRadius;
+				}
+				return Math.Min(40.0, BlurRadius * 1.3);
+			}
+			return BlurRadius * 0.25;
+		}
+	}
+
+	// 表面实际是深色时（深色主题，或浅色主题下材质 tint 为深色调），文字必须切浅色，
+	// 否则深色 tint 压底后深色文字不可读（A6：修复 浓郁深色 等深 tint 材质发灰发暗）。
+	protected bool DarkSurface => GlassMaterials.DarkSurface(CurrentMaterial, LightTheme);
+
+	// 高频访问的文字画刷：缓存 + Freeze（冻结后免每帧重新校验/克隆，动画期少走两次分配与
+	// 冻结态画刷可直接上渲染通道；仅用于 Foreground/CaretBrush 等静态用途，绝不动画）。
+	private System.Windows.Media.Brush cachedTextBrush;
+	private bool cachedTextDark;
+	protected System.Windows.Media.Brush TextBrush
+	{
+		get
+		{
+			if (cachedTextBrush == null || cachedTextDark != DarkSurface)
+			{
+				cachedTextDark = DarkSurface;
+				cachedTextBrush = new SolidColorBrush(cachedTextDark ? System.Windows.Media.Color.FromRgb(247, 247, 249) : System.Windows.Media.Color.FromRgb(25, 28, 34));
+				cachedTextBrush.Freeze();
+			}
+			return cachedTextBrush;
+		}
+	}
+
+	private System.Windows.Media.Brush cachedMutedBrush;
+	private bool cachedMutedDark;
+	protected System.Windows.Media.Brush MutedBrush
+	{
+		get
+		{
+			if (cachedMutedBrush == null || cachedMutedDark != DarkSurface)
+			{
+				cachedMutedDark = DarkSurface;
+				cachedMutedBrush = new SolidColorBrush(cachedMutedDark ? System.Windows.Media.Color.FromRgb(184, 188, 198) : System.Windows.Media.Color.FromRgb(65, 69, 77));
+				cachedMutedBrush.Freeze();
+			}
+			return cachedMutedBrush;
+		}
+	}
+
+	protected void ConfigureGlass(DockOptions options, MaterialOptions material = null)
+	{
+		BlurRadius = options.BlurRadius;
+		EdgeStrength = options.EdgeStrength;
+		AccentIndex = options.Accent;
+		CurrentMaterial = (material ?? options.Material ?? new MaterialOptions()).Copy();
+		EnsureLiveBlur();
+	}
+
+	public void SetMaterial(MaterialOptions material)
+	{
+		CurrentMaterial = material.Copy();
+		SetGlassOpacity(GlassPercent);
+		RefreshBackdropStyle();
+		// 模糊程度变化 → 已烘焙的底图需要按新半径重捕重烘（旧实现只刷样式，
+		// 已有底图上调“模糊程度”完全无效）。
+		if (IsVisible)
+		{
+			ScheduleBackdropRefresh(LightTheme);
+		}
+		EnsureLiveBlur();
+	}
+
+	protected override void OnClosed(EventArgs e)
+	{
+		// 窗口销毁即释放实时模糊循环（材质切换时 SetMaterial 也会停）
+		liveBlurTimer?.Stop();
+		liveBlurTimer = null;
+		base.OnClosed(e);
+	}
+
+	protected static ControlTemplate GripTemplate(bool corner = false)
+	{
+		FrameworkElementFactory frameworkElementFactory = new FrameworkElementFactory(corner ? typeof(TextBlock) : typeof(Border));
+		if (corner)
+		{
+			frameworkElementFactory.SetValue(TextBlock.TextProperty, "◢");
+			frameworkElementFactory.SetValue(TextBlock.ForegroundProperty, new SolidColorBrush(System.Windows.Media.Color.FromArgb(135, 180, 195, 215)));
+			frameworkElementFactory.SetValue(TextBlock.FontSizeProperty, 18.0);
+		}
+		else
+		{
+			frameworkElementFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(3.0));
+			frameworkElementFactory.SetValue(Border.BackgroundProperty, new SolidColorBrush(System.Windows.Media.Color.FromArgb(90, 180, 195, 215)));
+		}
+		return new ControlTemplate(typeof(Thumb))
+		{
+			VisualTree = frameworkElementFactory
+		};
+	}
+
+	public GlassWindow(double radius)
+	{
+		WindowStyle = WindowStyle.None;
+		AllowsTransparency = true;
+		Closing += (object s, CancelEventArgs e) => { windowClosing = true; };
+		// 透明窗口下 WPF 禁用 ClearType（退化灰度抗锯齿）：全窗口切到 Display 像素对齐
+		// 文本模式 + 布局整数舍入，小字号文字不发虚、无像素锯齿感。
+		TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+		UseLayoutRounding = true;
+		Background = System.Windows.Media.Brushes.Transparent;
+		ResizeMode = ResizeMode.NoResize;
+		ShowInTaskbar = false;
+		Topmost = true;
+		Content = Root;
+		Root.Margin = new Thickness(14.0);
+		Surface.CornerRadius = new CornerRadius(radius);
+		Surface.BorderThickness = new Thickness(1.0);
+		surfaceShadow = new DropShadowEffect
+		{
+			BlurRadius = 25.0,
+			ShadowDepth = 7.0,
+			Opacity = 0.28,
+			Color = Colors.Black
+		};
+		Surface.Effect = surfaceShadow;
+		Root.Children.Add(Surface);
+		Root.Children.Add(ContentGrid);
+		SourceInitialized += (object s, EventArgs e) =>
+		{
+			if (this is DockWindow || this is WidgetWindow || this is BoardWindow || this is ControlCenterWindow)
+			{
+				DesktopWindowPolicy.Apply(this);
+			}
+			// 窗口生命周期诊断：记录首次句柄创建的相对时刻，用于对照黑屏发生前的操作时序。
+			Store.Trace("WINDOW init cls=" + GetType().Name + " ms=" + (Environment.TickCount - Program.ProcessStartTick));
+			try
+			{
+				if (!Native.SetWindowDisplayAffinity(new WindowInteropHelper(this).Handle, 0u))
+				{
+					Store.Log(new Win32Exception(Marshal.GetLastWin32Error(), "SetWindowDisplayAffinity: allow desktop capture"));
+				}
+			}
+			catch (Exception ex)
+			{
+				Store.Log(ex);
+			}
+			// 屏蔽「显示桌面」的最小化广播：Dock 与组件保持可见（与系统任务栏同等待遇）。
+			// 不校验 lParam：键盘触发（Win+D / Win+M）时 lParam=0，点击任务栏右侧
+			// 「显示桌面」竖条触发时 lParam 为鼠标坐标——两种都要拦，且本窗口没有
+			// 最小化按钮，任何外部 SC_MINIMIZE 都是广播而非用户主动操作。
+			HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook((IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled) =>
+			{
+				if (msg == 274 && ((wp.ToInt64() & 0xFFF0) == 0xF020))
+				{
+					handled = true;
+					return IntPtr.Zero;
+				}
+				// 拦截外部隐藏：显示桌面若以 ShowWindow(SW_HIDE) 方式收起工具窗口
+				// （toolwindow 不参与最小化流程），会在 WM_SHOWWINDOW(wParam=0) 出现。
+				// 只有带通行证的主动 Hide()（游戏模式等）放行，其余一律拦下。
+				if (msg == 24 && wp == IntPtr.Zero)
+				{
+					if (ExternalHideAllowed)
+					{
+						ExternalHideAllowed = false;
+					}
+					else if (!windowClosing)
+					{
+						handled = true;
+						return IntPtr.Zero;
+					}
+				}
+				if (this is WidgetWindow widget && msg == 22 && wp != IntPtr.Zero)
+				{
+					widget.MarkSessionEnding();
+				}
+				// 壁纸切换（SPI_SETDESKWALLPAPER 广播，含 Wallpaper Engine 切换场景/壁纸）、
+				// 显示器变化、DPI 变化 → 背景缓存失效并延迟重捕，避免 Dock 上残留旧壁纸底图。
+				if (msg == 0x001A && wp.ToInt64() == 0x14)
+				{
+					Store.Trace("RENDER wallpaper change → backdrop refresh");
+					ScheduleBackdropRefresh(LightTheme);
+				}
+				else if (msg == 0x007E)
+				{
+					Store.Trace("RENDER display change → backdrop refresh");
+					ScheduleBackdropRefresh(LightTheme);
+				}
+				else if (msg == 0x02E0)
+				{
+					Store.Trace("RENDER dpi change → backdrop refresh");
+					ScheduleBackdropRefresh(LightTheme);
+				}
+				return IntPtr.Zero;
+			});
+		};
+		StateChanged += (object s, EventArgs e) =>
+		{
+			// 兜底：若显示桌面仍以其他途径最小化本窗口，立即还原（Dock/组件无最小化需求）。
+			// 注意不能加 IsVisible 判断——WPF 中最小化状态的窗口 IsVisible 恒为 false，
+			// 加了该条件这段兜底就是死代码（正是此前 Win+D 仍然失效的原因）。
+			if (WindowState == WindowState.Minimized)
+			{
+				WindowState = WindowState.Normal;
+			}
+		};
+	}
+
+	protected Button Button(string label, RoutedEventHandler click, double width = 80.0)
+	{
+		Button b = new Button
+		{
+			Content = label,
+			Width = width,
+			Height = 36.0,
+			Margin = new Thickness(4.0),
+			Foreground = TextBrush,
+			Cursor = Cursors.Hand
+		};
+		FrameworkElementFactory frameworkElementFactory = new FrameworkElementFactory(typeof(Border));
+		frameworkElementFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(12.0));
+		frameworkElementFactory.SetValue(Border.BackgroundProperty, new SolidColorBrush(System.Windows.Media.Color.FromArgb((byte)(LightTheme ? 38 : 25), byte.MaxValue, byte.MaxValue, byte.MaxValue)));
+		frameworkElementFactory.SetValue(Border.BorderBrushProperty, new SolidColorBrush(System.Windows.Media.Color.FromArgb(42, byte.MaxValue, byte.MaxValue, byte.MaxValue)));
+		frameworkElementFactory.SetValue(Border.BorderThicknessProperty, new Thickness(1.0));
+		FrameworkElementFactory frameworkElementFactory2 = new FrameworkElementFactory(typeof(ContentPresenter));
+		frameworkElementFactory2.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+		frameworkElementFactory2.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+		frameworkElementFactory.AppendChild(frameworkElementFactory2);
+		b.Template = new ControlTemplate(typeof(Button))
+		{
+			VisualTree = frameworkElementFactory
+		};
+		b.MouseEnter += (object s, MouseEventArgs e) =>
+		{
+			if (MotionEnabled)
+			{
+				b.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.78, TimeSpan.FromMilliseconds(120.0)));
+			}
+			else
+			{
+				b.Opacity = 0.78;
+			}
+		};
+		b.MouseLeave += (object s, MouseEventArgs e) =>
+		{
+			if (MotionEnabled)
+			{
+				b.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(150.0)));
+			}
+			else
+			{
+				b.Opacity = 1.0;
+			}
+		};
+		b.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) =>
+		{
+			b.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.6, TimeSpan.FromMilliseconds(MotionEnabled ? 65 : 0)));
+		};
+		b.PreviewMouseLeftButtonUp += (object s, MouseButtonEventArgs e) =>
+		{
+			b.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(MotionEnabled ? 100 : 0)));
+		};
+		if (click != null)
+		{
+			b.Click += click;
+		}
+		return b;
+	}
+
+	public virtual void Backdrop(bool light)
+	{
+		LightTheme = light;
+		SetGlassOpacity(GlassPercent);
+		Surface.BorderBrush = ((GlassPercent == 0.0) ? ((System.Windows.Media.Brush)System.Windows.Media.Brushes.Transparent) : ((System.Windows.Media.Brush)new LinearGradientBrush(System.Windows.Media.Color.FromArgb((byte)Math.Min(255.0, 145.0 * EdgeStrength), byte.MaxValue, byte.MaxValue, byte.MaxValue), System.Windows.Media.Color.FromArgb((byte)Math.Min(255.0, 35.0 * EdgeStrength), byte.MaxValue, byte.MaxValue, byte.MaxValue), 90.0)));
+		if (IsVisible)
+		{
+			// 可见窗口只在几何、主题或模糊参数稳定后更新底图，保留旧图直到新图就绪。
+			bool keyMatches = false;
+			try
+			{
+				keyMatches = cachedBackdrop != null && backdropKey == BackdropKeyOf(out Native.RECT _);
+			}
+			catch (InvalidOperationException)
+			{
+				// 窗口句柄已失效（关闭竞态）：放弃本次刷新。
+				return;
+			}
+			if (!keyMatches)
+			{
+				ScheduleBackdropRefresh(light, 240);
+				return;
+			}
+			RefreshBackdropStyle();
+			return;
+		}
+		if (Width < 40.0 || Height < 40.0 || GlassPercent == 0.0)
+		{
+			ReleaseBackdrop();
+			return;
+		}
+		IntPtr hwnd;
+		try
+		{
+			hwnd = new WindowInteropHelper(this).EnsureHandle();
+		}
+		catch (InvalidOperationException)
+		{
+			// 窗口已被 Close()：WPF 禁止为已关闭窗口重建句柄，直接放弃本次背景捕获。
+			// （控制中心/小组件关闭后仍可能有刷新路径触发 Backdrop，属正常竞态。）
+			return;
+		}
+		// 物理像素坐标捕获：不再用 TransformToDevice（主屏 DPI 矩阵在混合 DPI 多显示器下算错区域）。
+		// 缓存键用物理矩形 + DPI + 主题 + 烘焙模糊半径，位置/DPI/壁纸/模糊度变化后自然失效重捕。
+		string key = BackdropKeyOf(out Native.RECT rect);
+		if (key == "" || rect.Right - rect.Left < 56 || rect.Bottom - rect.Top < 56)
+		{
+			return;
+		}
+		if (cachedBackdrop != null && backdropKey == key)
+		{
+			AddBackdrop(cachedBackdrop);
+			return;
+		}
+		// 首启（窗口尚未显示）的重捕+烘焙移出 UI 线程：PrintWindow/BoxBlur 都是毫秒级
+		// 重活，同步执行会把开机启动的首个可见画面拖慢 300ms+。参数就地快照，
+		// 烘焙完成后回 UI 线程挂底图（代际校验防止过期结果错贴）。
+		int dpi = Native.DpiOf(hwnd);
+		System.Windows.Thickness margin = Root.Margin;
+		bool lightSnap = LightTheme;
+		double blurSnap = MaterialBlur;
+		double satSnap = CurrentMaterial.Saturation;
+		bool liveSnap = CurrentMaterial.LiveBlur;
+		CaptureBackdropAsync(rect, dpi, margin, lightSnap, blurSnap, satSnap, liveSnap);
+	}
+
+	// 首启后台烘焙管线：worker 在线程池执行捕获+烘焙（不碰任何 UI 对象），
+	// 完成后 Dispatcher 回 UI 线程换底图。与 LiveBlur 管线同款代际作废机制。
+	private int backdropBakeGen;
+
+	private void CaptureBackdropAsync(Native.RECT rect, int dpi, System.Windows.Thickness margin, bool light, double blur, double saturation, bool live)
+	{
+		int gen = ++backdropBakeGen;
+		Task.Run(delegate
+		{
+			System.Windows.Media.Imaging.BitmapImage baked = BakeBackdropWorker(rect, dpi, margin, blur, saturation, live);
+			try
+			{
+				Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(delegate
+				{
+					if (gen != backdropBakeGen || baked == null)
+					{
+						return;
+					}
+					cachedBackdrop = baked;
+					backdropKey = BackdropKeyOfRect(rect, dpi, light, blur, saturation, live);
+					AddBackdrop(baked);
+					RefreshBackdropStyle();
+				}));
+			}
+			catch (InvalidOperationException)
+			{
+				// 窗口已关闭、Dispatcher 停机：放弃本次结果。
+			}
+		});
+	}
+
+	private System.Windows.Media.Imaging.BitmapImage BakeBackdropWorker(Native.RECT rect, int dpi, System.Windows.Thickness margin, double blur, double saturation, bool live)
+	{
+		try
+		{
+			int ml = (int)Math.Round(margin.Left * dpi / 96.0);
+			int mt = (int)Math.Round(margin.Top * dpi / 96.0);
+			int mr = (int)Math.Round(margin.Right * dpi / 96.0);
+			int mb = (int)Math.Round(margin.Bottom * dpi / 96.0);
+			int num = Math.Max(1, rect.Right - rect.Left - ml - mr);
+			int num2 = Math.Max(1, rect.Bottom - rect.Top - mt - mb);
+			Native.RECT src = new Native.RECT
+			{
+				Left = rect.Left + ml,
+				Top = rect.Top + mt,
+				Right = rect.Left + ml + num,
+				Bottom = rect.Top + mt + num2
+			};
+			Bitmap bitmap = GlassCapture.Acquire(src, out bool fromFile);
+			if (bitmap == null)
+			{
+				return null;
+			}
+			using (bitmap)
+			{
+				return live ? GlassMaterials.BakeLive(bitmap, blur, blur / 4.0, saturation) : GlassMaterials.Bake(bitmap, blur, blur / 8.0, saturation);
+			}
+		}
+		catch (Exception ex)
+		{
+			Store.Log(ex);
+			return null;
+		}
+	}
+
+	// 缓存键：物理矩形 + DPI + 主题 + 烘焙模糊半径 + 饱和度 + 实时/静态（模糊度/饱和度/烘焙方式变化必须重烘底图）。
+	protected static string BackdropKeyOfRect(Native.RECT rect, int dpi, bool light, double blur, double saturation, bool live = false)
+	{
+		return rect.Left + "_" + rect.Top + "_" + rect.Right + "_" + rect.Bottom + "_" + dpi + "_" + (light ? 1 : 0) + "_" + (int)Math.Round(blur) + "_" + (int)Math.Round(saturation * 100.0) + "_" + (live ? 1 : 0);
+	}
+
+	private string BackdropKeyOf(out Native.RECT rect)
+	{
+		IntPtr hwnd = new WindowInteropHelper(this).Handle;
+		if (!Native.GetWindowRect(hwnd, out rect))
+		{
+			rect = default(Native.RECT);
+			return "";
+		}
+		return BackdropKeyOfRect(rect, Native.DpiOf(hwnd), LightTheme, MaterialBlur, CurrentMaterial.Saturation, CurrentMaterial.LiveBlur);
+	}
+
+	private void RemoveBackdropBorders()
+	{
+		(from b in Root.Children.OfType<Border>()
+			where b.Tag as string == "backdrop"
+			select b).ToList().ForEach((Border b) =>
+		{
+			Root.Children.Remove(b);
+		});
+	}
+
+	// 从壁纸文件或专用壁纸层读取指定区域。失败时不替换缓存或当前画面。
+	private bool CaptureRegion(Native.RECT rect, int dpi)
+	{
+		long captureStart = Environment.TickCount;
+		try
+		{
+			// 捕获源区与显示裁剪统一按 Root.Margin 换算（灵动岛吸附模式 Margin=(14,0,14,14)），
+			// 修复硬编码四周 14px 造成的底图整体错位/边缘无底图。
+			int ml = (int)Math.Round(Root.Margin.Left * dpi / 96.0);
+			int mt = (int)Math.Round(Root.Margin.Top * dpi / 96.0);
+			int mr = (int)Math.Round(Root.Margin.Right * dpi / 96.0);
+			int mb = (int)Math.Round(Root.Margin.Bottom * dpi / 96.0);
+			int num = Math.Max(1, rect.Right - rect.Left - ml - mr);
+			int num2 = Math.Max(1, rect.Bottom - rect.Top - mt - mb);
+			Native.RECT src = new Native.RECT
+			{
+				Left = rect.Left + ml,
+				Top = rect.Top + mt,
+				Right = rect.Left + ml + num,
+				Bottom = rect.Top + mt + num2
+			};
+			Bitmap bitmap = GlassCapture.Acquire(src, out bool fromFile);
+			if (bitmap == null)
+			{
+				return false;
+			}
+			using (bitmap)
+			{
+				cachedBackdrop = (CurrentMaterial.LiveBlur ? GlassMaterials.BakeLive(bitmap, MaterialBlur, MaterialBlur / 4.0, CurrentMaterial.Saturation) : GlassMaterials.Bake(bitmap, MaterialBlur, MaterialBlur / 8.0, CurrentMaterial.Saturation));
+				backdropKey = BackdropKeyOfRect(rect, dpi, LightTheme, MaterialBlur, CurrentMaterial.Saturation, CurrentMaterial.LiveBlur);
+				// 不先移除旧层：AddBackdrop 优先原地替换现有 ImageBrush（去掉先删后加造成的闪帧），
+				// 只有图层缺失时才新建。
+				AddBackdrop(cachedBackdrop);
+				if (RenderDiagnostics.Verbose)
+				{
+					Store.Trace("RENDER capture cls=" + GetType().Name + " rect=" + rect.Left + "," + rect.Top + " " + num + "x" + num2 + " ms=" + (Environment.TickCount - captureStart) + " rel=" + (Environment.TickCount - Program.ProcessStartTick));
+				}
+				return true;
+			}
+		}
+		catch (Exception ex)
+		{
+			Store.Log(ex);
+			return false;
+		}
+	}
+
+	private System.Windows.Threading.DispatcherTimer backdropRefreshTimer;
+	// 实时背景模糊循环（Apple 玻璃 LiveBlur）：~10fps 重捕背景并高质烘焙，
+	// 小米玻璃柔光式动态效果。材质切走/窗口关闭即停，不残留占用。
+	// 降本改造：重捕+烘焙全部移出 UI 线程（Task.Run），UI 线程只做换 ImageBrush；
+	// 上一帧未完成时跳过本 tick（丢帧不排队）；大表面/软件渲染自动降级。
+	private System.Windows.Threading.DispatcherTimer liveBlurTimer;
+
+	private int liveFrames;
+
+	private long liveTotalMs;
+
+	// 后台烘焙在飞标记：true 时跳过 tick，杜绝后台任务堆积把低配机拖死。
+	private bool liveBlurBusy;
+
+	// 代际计数：材质切走/窗口关闭时自增，让在飞的旧结果作废（防过期底图错贴）。
+	private int liveBlurGen;
+
+	// 自动降级状态（诊断用）：大表面（≥3MP）或软件渲染时切静态式烘焙 + 5fps。
+	private bool liveDegraded;
+
+	private void EnsureLiveBlur()
+	{
+		if (CurrentMaterial.LiveBlur)
+		{
+			if (liveBlurTimer == null)
+			{
+				liveBlurTimer = new System.Windows.Threading.DispatcherTimer
+				{
+					Interval = TimeSpan.FromMilliseconds(100.0)
+				};
+				liveBlurTimer.Tick += delegate
+				{
+					if (!IsVisible || GlassPercent == 0.0 || Width < 40.0 || Height < 40.0)
+					{
+						return;
+					}
+					long tickStart = Environment.TickCount;
+					// 直接重捕重烘（原来走 Backdrop→ScheduleBackdropRefresh 防抖路径，
+					// 但 100ms tick 每次都重启 240ms 防抖计时器 → 重捕永远不触发，
+					// 模糊滑杆 8-96px 全部无效。改为每帧直捕，约 10fps 真·实时）。
+					// 降本：重捕+烘焙在后台线程完成，完成后回 UI 线程换图。
+					TickLiveBlur();
+					// 诊断：每 50 帧记录一次实时循环状态（帧数/平均耗时），
+					// 用于排查"感觉没效果"时确认循环是否在跑。
+					liveTotalMs += Environment.TickCount - tickStart;
+					liveFrames++;
+					if (liveFrames % 50 == 0)
+					{
+						Store.Trace("LIVE " + GetType().Name + " frames=" + liveFrames + " avgMs=" + (liveTotalMs / liveFrames) + " vis=" + IsVisible + " pct=" + GlassPercent + " bg=" + (cachedBackdrop != null) + " dg=" + liveDegraded);
+					}
+				};
+			}
+			if (!liveBlurTimer.IsEnabled)
+			{
+				Store.Trace("LIVE start cls=" + GetType().Name);
+			}
+			liveBlurTimer.Start();
+		}
+		else
+		{
+			if (liveBlurTimer != null && liveBlurTimer.IsEnabled)
+			{
+				Store.Trace("LIVE stop cls=" + GetType().Name + " frames=" + liveFrames);
+			}
+			liveBlurTimer?.Stop();
+			// 作废在飞的后台烘焙结果，防止材质已切走还贴回旧底图。
+			liveBlurGen++;
+			liveBlurBusy = false;
+		}
+	}
+
+	// 每 tick 触发一次：参数在 UI 线程就地快照（句柄/矩形/DPI/Margin 都是 UI 对象，
+	// 不允许带进后台线程），重捕+烘焙丢到线程池，完成后回到 UI 线程换底图。
+	private void TickLiveBlur()
+	{
+		if (liveBlurBusy)
+		{
+			return;
+		}
+		IntPtr hwnd;
+		try
+		{
+			hwnd = new WindowInteropHelper(this).Handle;
+		}
+		catch (InvalidOperationException)
+		{
+			return;
+		}
+		if (!Native.GetWindowRect(hwnd, out Native.RECT rect) || rect.Right - rect.Left < 56 || rect.Bottom - rect.Top < 56)
+		{
+			return;
+		}
+		int dpi = Native.DpiOf(hwnd);
+		System.Windows.Thickness margin = Root.Margin;
+		bool light = LightTheme;
+		double blur = MaterialBlur;
+		double saturation = CurrentMaterial.Saturation;
+		long area = (long)(rect.Right - rect.Left) * (rect.Bottom - rect.Top);
+		// 自动降级：超大表面（≥3MP，如 4K 屏的大面板/跨屏 Dock）或软件渲染 →
+		// 静态式烘焙（Bake 1/8 单模糊、无折射三件套）+ 5fps，CPU 开销降一个数量级。
+		bool degraded = area >= 3000000L || SlowRender;
+		if (degraded != liveDegraded)
+		{
+			liveDegraded = degraded;
+			Store.Trace("LIVE tier cls=" + GetType().Name + " degraded=" + degraded + " area=" + area);
+		}
+		liveBlurTimer.Interval = TimeSpan.FromMilliseconds(degraded ? 200.0 : 100.0);
+		liveBlurBusy = true;
+		int gen = ++liveBlurGen;
+		Task.Run(delegate
+		{
+			System.Windows.Media.Imaging.BitmapImage baked = LiveBlurBake(rect, dpi, margin, blur, saturation, degraded);
+			try
+			{
+				Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(delegate
+				{
+					liveBlurBusy = false;
+					if (gen != liveBlurGen || baked == null || !CurrentMaterial.LiveBlur || !IsVisible)
+					{
+						return;
+					}
+					cachedBackdrop = baked;
+					backdropKey = BackdropKeyOfRect(rect, dpi, light, blur, saturation, live: true);
+					AddBackdrop(baked);
+				}));
+			}
+			catch (InvalidOperationException)
+			{
+				// 窗口已关闭、Dispatcher 停机：放弃本帧结果。
+				liveBlurBusy = false;
+			}
+		});
+	}
+
+	// 后台烘焙（线程池执行，不碰任何 UI 对象）：捕获 + 烘焙 → 冻结的 BitmapImage。
+	private System.Windows.Media.Imaging.BitmapImage LiveBlurBake(Native.RECT rect, int dpi, System.Windows.Thickness margin, double blur, double saturation, bool degraded)
+	{
+		long bakeStart = Environment.TickCount;
+		try
+		{
+			// 与 CaptureRegion 同源的 Root.Margin 换算（灵动岛吸附模式 Margin=(14,0,14,14)）。
+			int ml = (int)Math.Round(margin.Left * dpi / 96.0);
+			int mt = (int)Math.Round(margin.Top * dpi / 96.0);
+			int mr = (int)Math.Round(margin.Right * dpi / 96.0);
+			int mb = (int)Math.Round(margin.Bottom * dpi / 96.0);
+			int num = Math.Max(1, rect.Right - rect.Left - ml - mr);
+			int num2 = Math.Max(1, rect.Bottom - rect.Top - mt - mb);
+			Native.RECT src = new Native.RECT
+			{
+				Left = rect.Left + ml,
+				Top = rect.Top + mt,
+				Right = rect.Left + ml + num,
+				Bottom = rect.Top + mt + num2
+			};
+			Bitmap bitmap = GlassCapture.Acquire(src, out bool fromFile);
+			if (bitmap == null)
+			{
+				return null;
+			}
+			using (bitmap)
+			{
+				System.Windows.Media.Imaging.BitmapImage baked = degraded ? GlassMaterials.Bake(bitmap, blur, blur / 8.0, saturation) : GlassMaterials.BakeLive(bitmap, blur, blur / 4.0, saturation);
+				if (RenderDiagnostics.Verbose)
+				{
+					Store.Trace("LIVE bake cls=" + GetType().Name + " " + num + "x" + num2 + " dg=" + degraded + " ms=" + (Environment.TickCount - bakeStart));
+				}
+				return baked;
+			}
+		}
+		catch (Exception ex)
+		{
+			Store.Log(ex);
+			return null;
+		}
+	}
+
+	// 壁纸/显示器/DPI 变化后的重捕调度：合并连续广播，保持现有底图直到新图就绪。
+	public void ScheduleBackdropRefresh(bool light, int delayMs = 1200)
+	{
+		if (backdropRefreshTimer == null)
+		{
+			backdropRefreshTimer = new System.Windows.Threading.DispatcherTimer
+			{
+				Interval = TimeSpan.FromMilliseconds(Math.Max(1, delayMs))
+			};
+			backdropRefreshTimer.Tick += delegate
+			{
+				backdropRefreshTimer.Stop();
+				RecaptureBackdrop(LightTheme);
+			};
+		}
+		backdropRefreshTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(1, delayMs));
+		backdropRefreshTimer.Stop();
+		backdropRefreshTimer.Start();
+	}
+
+	// 可见状态下只尝试干净壁纸源。动态壁纸或 API 不可用时保留旧底图，绝不移窗或截取屏幕。
+	public virtual void RecaptureBackdrop(bool light)
+	{
+		if (Width < 40.0 || Height < 40.0 || GlassPercent == 0.0)
+		{
+			cachedBackdrop = null;
+			backdropKey = "";
+			ReleaseBackdrop();
+			return;
+		}
+		if (!IsVisible)
+		{
+			Backdrop(light);
+			return;
+		}
+		try
+		{
+			IntPtr hwnd = new WindowInteropHelper(this).Handle;
+			if (!Native.GetWindowRect(hwnd, out Native.RECT rect) || rect.Right - rect.Left < 56 || rect.Bottom - rect.Top < 56)
+			{
+				return;
+			}
+			// 后台烘焙：PrintWindow + BoxBlur 是 UI 线程重活（大面板一次数百毫秒）。
+			// 同步执行会让窗口显示后正在拖动/移动鼠标的操作明显卡顿——
+			// 控制中心打开 240ms 后恰逢本次防抖刷新，用户拖动窗口/移动鼠标会感到冻结。
+			int dpi = Native.DpiOf(hwnd);
+			CaptureBackdropAsync(rect, dpi, Root.Margin, LightTheme, MaterialBlur, CurrentMaterial.Saturation, CurrentMaterial.LiveBlur);
+		}
+		catch (Exception ex)
+		{
+			Store.Log(ex);
+		}
+	}
+
+	private void AddBackdrop(BitmapImage bitmapImage)
+	{
+		Border element = Root.Children.OfType<Border>().FirstOrDefault((Border b) => b.Tag as string == "backdrop" && b.Child is Border);
+		if (element != null && element.Child is Border existing)
+		{
+			Geometry existingClip = BackdropClip();
+			existing.Background = new ImageBrush(bitmapImage) { Stretch = Stretch.Fill };
+			existing.CornerRadius = Surface.CornerRadius;
+			existing.Opacity = (CurrentMaterial.LiveBlur ? 1.0 : (LightTheme ? 0.8 : 0.66));
+			existing.Clip = existingClip;
+			element.Clip = existingClip;
+			element.Opacity = (CurrentMaterial.LiveBlur ? 1.0 : GlassPercent / 100.0);
+			foreach (Border duplicate in Root.Children.OfType<Border>().Where((Border b) => b.Tag as string == "backdrop" && b != element).ToList())
+			{
+				Root.Children.Remove(duplicate);
+			}
+			return;
+		}
+		RemoveBackdropBorders();
+		Border border = new Border
+		{
+			Tag = "backdrop",
+			CornerRadius = Surface.CornerRadius,
+			Background = new ImageBrush(bitmapImage)
+			{
+				Stretch = Stretch.Fill
+			},
+			Opacity = (CurrentMaterial.LiveBlur ? 1.0 : (LightTheme ? 0.8 : 0.66))
+		};
+		// 模糊已烘进底图（见 CaptureRegion），运行时不再挂 BlurEffect。
+		border.Clip = BackdropClip();
+		Border wrapper = new Border
+		{
+			Tag = "backdrop",
+			Clip = border.Clip,
+			Child = border,
+			Opacity = (CurrentMaterial.LiveBlur ? 1.0 : GlassPercent / 100.0)
+		};
+		Root.Children.Insert(0, wrapper);
+	}
+
+	// 底图/材质层统一的显示裁剪区：与捕获源区同源（Root.Margin 内容区），
+	// 四角独立圆角（灵动岛吸附模式上下圆角不同）。
+	protected Geometry BackdropClip()
+	{
+		try
+		{
+			double w = Math.Max(1.0, Width - Root.Margin.Left - Root.Margin.Right);
+			double h = Math.Max(1.0, Height - Root.Margin.Top - Root.Margin.Bottom);
+			if (double.IsNaN(w) || double.IsInfinity(w) || double.IsNaN(h) || double.IsInfinity(h) || w <= 0.0 || h <= 0.0)
+			{
+				return null;
+			}
+			CornerRadius c = Surface.CornerRadius;
+			return IslandChrome.RoundedRect(w, h, c.TopLeft, c.TopRight, c.BottomRight, c.BottomLeft);
+		}
+		catch
+		{
+			return null;
+		}
+	}
+
+	protected void RefreshBackdropStyle()
+	{
+		Geometry clip = BackdropClip();
+		foreach (Border item in from b in Root.Children.OfType<Border>()
+			where b.Tag as string == "backdrop"
+			select b)
+		{
+			item.Clip = clip;
+			if (item.Child is Border border)
+			{
+				border.Clip = clip;
+				border.CornerRadius = Surface.CornerRadius;
+				border.Opacity = (LightTheme ? 0.8 : 0.66);
+			}
+		}
+		// 材质层（gloss/grain）同步裁剪：Border 的 CornerRadius 不会裁剪其背景内容，
+		// 圆角外的直角纹理残影也是"污点"来源之一。
+		Border mat = Root.Children.OfType<Border>().FirstOrDefault((Border b) => b.Tag as string == "material");
+		if (mat != null)
+		{
+			mat.Clip = BackdropClip();
+		}
+	}
+
+	protected void ReleaseBackdrop()
+	{
+		(from b in Root.Children.OfType<Border>()
+			where b.Tag as string == "backdrop"
+			select b).ToList().ForEach((Border b) =>
+		{
+			Root.Children.Remove(b);
+		});
+	}
+
+	public void SetGlassOpacity(double percent)
+	{
+		GlassPercent = LayoutRules.GlassOpacity(percent);
+		string sig = (LightTheme ? 1 : 0) + "|" + CurrentMaterial.Kind + "|" + CurrentMaterial.Gloss + "|" + CurrentMaterial.Grain + "|" + CurrentMaterial.Tint + "|" + AccentIndex + "|" + CurrentMaterial.Shadow + "|" + CurrentMaterial.Saturation + "|" + CurrentMaterial.TintAlpha + "|" + CurrentMaterial.TintBlend + "|" + CurrentMaterial.Specular + "|" + CurrentMaterial.Hairline + "|" + CurrentMaterial.BlurOverride + "|" + CurrentMaterial.LiveBlur;
+		bool materialChanged = !glassApplied || sig != materialSig;
+		if (!materialChanged && Math.Abs(GlassPercent - lastGlassPercent) < 0.001)
+		{
+			return;
+		}
+		lastGlassPercent = GlassPercent;
+		if (materialChanged)
+		{
+			materialSig = sig;
+			glassApplied = true;
+		}
+		if (surfaceShadow == null)
+		{
+			surfaceShadow = new DropShadowEffect
+			{
+				BlurRadius = 25.0,
+				ShadowDepth = 7.0,
+				Opacity = 0.28,
+				Color = Colors.Black
+			};
+		}
+		Surface.Background = GlassMaterials.Fill(CurrentMaterial, LightTheme, GlassPercent, AccentForFill);
+		Surface.BorderBrush = ((GlassPercent == 0.0) ? System.Windows.Media.Brushes.Transparent : Polish.Line(LightTheme));
+		Surface.Effect = ((GlassPercent == 0.0 || !CurrentMaterial.Shadow || SlowRender) ? null : surfaceShadow);
+		foreach (Border item in from b in Root.Children.OfType<Border>()
+			where b.Tag as string == "backdrop"
+			select b)
+		{
+			item.Opacity = (CurrentMaterial.LiveBlur ? 1.0 : GlassPercent / 100.0);
+		}
+		Border border = Root.Children.OfType<Border>().FirstOrDefault((Border b) => b.Tag as string == "material");
+		if (border == null)
+		{
+			border = new Border
+			{
+				Tag = "material",
+				IsHitTestVisible = false
+			};
+			Root.Children.Insert(Math.Min(1, Root.Children.Count), border);
+		}
+		border.CornerRadius = Surface.CornerRadius;
+		// 材质层裁剪：圆角外的直角 gloss/grain 纹理残影是"污点"来源之一
+		border.Clip = BackdropClip();
+		// 材质层（高光/发丝/柔光）与底图同随窗口透明度缩放：透明度 100% 时玻璃全隐，
+		// 否则会出现"透明窗口上浮着白色高光边"的脏点。
+		border.Opacity = (CurrentMaterial.LiveBlur ? 1.0 : GlassPercent / 100.0);
+		if (!materialChanged && border.Child != null)
+		{
+			return;
+		}
+		Grid grid = (Grid)(border.Child = new Grid());
+		if (CurrentMaterial.Gloss > 0.0)
+		{
+			grid.Children.Add(new Border
+			{
+				CornerRadius = Surface.CornerRadius,
+				Background = new LinearGradientBrush(System.Windows.Media.Color.FromArgb((byte)Math.Round(CurrentMaterial.Gloss * 90.0), byte.MaxValue, byte.MaxValue, byte.MaxValue), Colors.Transparent, 90.0)
+			});
+		}
+		if (CurrentMaterial.Grain > 0.0)
+		{
+			grid.Children.Add(new Border
+			{
+				CornerRadius = Surface.CornerRadius,
+				Background = new ImageBrush(GlassMaterials.Grain())
+				{
+					TileMode = TileMode.Tile,
+					ViewportUnits = BrushMappingMode.Absolute,
+					Viewport = new Rect(0.0, 0.0, 32.0, 32.0)
+				},
+				Opacity = CurrentMaterial.Grain
+			});
+		}
+		// Apple 玻璃镜面高光：顶部 3px 三层高光带（强光→柔光渐隐）+ 底部 1px 弱反光，
+		// 模拟玻璃厚度与边缘聚光（Apple 双方向 CASDFHighlightLayer 思路）
+		if (CurrentMaterial.Specular)
+		{
+			grid.Children.Add(new Border
+			{
+				CornerRadius = Surface.CornerRadius,
+				Height = 3.0,
+				VerticalAlignment = VerticalAlignment.Top,
+				Background = new LinearGradientBrush(new GradientStopCollection
+				{
+					new GradientStop(System.Windows.Media.Color.FromArgb((byte)(CurrentMaterial.LiveBlur ? 96 : 56), byte.MaxValue, byte.MaxValue, byte.MaxValue), 0.0),
+					new GradientStop(System.Windows.Media.Color.FromArgb((byte)(CurrentMaterial.LiveBlur ? 45 : 28), byte.MaxValue, byte.MaxValue, byte.MaxValue), 0.55),
+					new GradientStop(System.Windows.Media.Color.FromArgb((byte)(CurrentMaterial.LiveBlur ? 18 : 15), byte.MaxValue, byte.MaxValue, byte.MaxValue), 1.0)
+				}, 90.0)
+			});
+			grid.Children.Add(new Border
+			{
+				CornerRadius = Surface.CornerRadius,
+				Height = 1.0,
+				VerticalAlignment = VerticalAlignment.Bottom,
+				Background = new LinearGradientBrush(Colors.Transparent, System.Windows.Media.Color.FromArgb((byte)(CurrentMaterial.LiveBlur ? 22 : 15), byte.MaxValue, byte.MaxValue, byte.MaxValue), 90.0)
+			});
+		}
+		// Apple 玻璃发丝边框：表面内侧白色 1px 细边框（与边缘高光并存，白线叠在高光内侧）
+		if (CurrentMaterial.Hairline)
+		{
+			grid.Children.Add(new Border
+			{
+				CornerRadius = new CornerRadius(Math.Max(0.0, Surface.CornerRadius.TopLeft - 1.0), Math.Max(0.0, Surface.CornerRadius.TopRight - 1.0), Math.Max(0.0, Surface.CornerRadius.BottomRight - 1.0), Math.Max(0.0, Surface.CornerRadius.BottomLeft - 1.0)),
+				BorderThickness = new Thickness(1.0),
+				BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb((byte)(CurrentMaterial.LiveBlur ? 52 : 38), byte.MaxValue, byte.MaxValue, byte.MaxValue))
+			});
+		}
+		// Apple 玻璃柔光层：70° 右上定向柔光（模拟液体玻璃的定向光源），
+		// 四段渐变 22/16/10/4 从右上到左下渐隐。
+		if (CurrentMaterial.LiveBlur)
+		{
+			grid.Children.Add(new Border
+			{
+				CornerRadius = Surface.CornerRadius,
+				Background = new LinearGradientBrush(new GradientStopCollection
+				{
+					new GradientStop(System.Windows.Media.Color.FromArgb(22, byte.MaxValue, byte.MaxValue, byte.MaxValue), 0.0),
+					new GradientStop(System.Windows.Media.Color.FromArgb(16, byte.MaxValue, byte.MaxValue, byte.MaxValue), 0.35),
+					new GradientStop(System.Windows.Media.Color.FromArgb(10, byte.MaxValue, byte.MaxValue, byte.MaxValue), 0.62),
+					new GradientStop(System.Windows.Media.Color.FromArgb(4, byte.MaxValue, byte.MaxValue, byte.MaxValue), 1.0)
+				}, 70.0)
+			});
+			// 玻璃厚度内阴影（Apple contour）：底部 1px 暗线 + 左右 1px 弱暗线，
+			// 让玻璃边缘有"厚度收口"，而不是一片平色。深色主题暗线用纯黑，浅色用深灰。
+			System.Windows.Media.Color innerShadow = System.Windows.Media.Color.FromArgb((byte)(LightTheme ? 28 : 34), (byte)(LightTheme ? 20 : 0), (byte)(LightTheme ? 24 : 0), (byte)(LightTheme ? 30 : 0));
+			grid.Children.Add(new Border
+			{
+				CornerRadius = Surface.CornerRadius,
+				Height = 1.0,
+				VerticalAlignment = VerticalAlignment.Bottom,
+				Background = new SolidColorBrush(innerShadow)
+			});
+			grid.Children.Add(new Border
+			{
+				CornerRadius = Surface.CornerRadius,
+				Width = 1.0,
+				HorizontalAlignment = HorizontalAlignment.Left,
+				Background = new LinearGradientBrush(System.Windows.Media.Color.FromArgb((byte)Math.Max(0, (int)innerShadow.A - 22), innerShadow.R, innerShadow.G, innerShadow.B), Colors.Transparent, 0.0)
+			});
+			grid.Children.Add(new Border
+			{
+				CornerRadius = Surface.CornerRadius,
+				Width = 1.0,
+				HorizontalAlignment = HorizontalAlignment.Right,
+				Background = new LinearGradientBrush(Colors.Transparent, System.Windows.Media.Color.FromArgb((byte)Math.Max(0, (int)innerShadow.A - 22), innerShadow.R, innerShadow.G, innerShadow.B), 0.0)
+			});
+		}
+	}
+
+	// 子窗口动画期间临时摘掉软渲染阴影（DropShadowEffect 每帧 CPU 模糊整窗代价极高，是划动
+	// 掉帧的最大来源），收敛后恢复；条件与 SetGlassOpacity 中 Surface.Effect 的判定保持一致。
+	protected void ApplySurfaceShadow(bool on)
+	{
+		Surface.Effect = ((on && GlassPercent > 0.0 && CurrentMaterial.Shadow && !SlowRender) ? surfaceShadow : null);
+	}
+
+	// 统一圆角下发：大面板/组件/Dock 共用 Dock.Radius。改圆角必须同步 Surface、底图层
+	// 与材质层的裁剪，否则圆角外会残留直角玻璃/纹理残影（A2）。
+	public void SetSurfaceRadius(double radius)
+	{
+		Surface.CornerRadius = new CornerRadius(radius);
+		RefreshBackdropStyle();
+	}
+
+	protected virtual void AnimateOpen()
+	{
+		BeginAnimation(UIElement.OpacityProperty, null);
+		Root.RenderTransform = Transform.Identity;
+		if (!MotionEnabled)
+		{
+			Opacity = 1.0;
+			return;
+		}
+		double level = Math.Max(0.15, MotionLevel);
+		// 统一入场：从左上方朝右下方滑入归位 + 淡入，单一方向、同时长同缓动，
+		// 与面板内容/切页动画同语言，避免多方向叠加造成的"闪"与不一致感
+		TranslateTransform translateTransform = new TranslateTransform(-30.0 * level, -20.0 * level);
+		Root.RenderTransform = translateTransform;
+		TimeSpan duration = TimeSpan.FromMilliseconds(240.0);
+		CubicEase easing = new CubicEase
+		{
+			EasingMode = EasingMode.EaseOut
+		};
+		// 动画起始值同步落位：先置 0 再挂动画，避免 Show 首帧以 Opacity=1 完整显示造成"闪一下"
+		Opacity = 0.0;
+		BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, duration)
+		{
+			EasingFunction = easing
+		});
+		DoubleAnimation slideXAnimation = new DoubleAnimation(0.0, duration)
+		{
+			EasingFunction = easing
+		};
+		DoubleAnimation slideYAnimation = new DoubleAnimation(0.0, duration)
+		{
+			EasingFunction = easing
+		};
+		translateTransform.BeginAnimation(TranslateTransform.XProperty, slideXAnimation);
+		translateTransform.BeginAnimation(TranslateTransform.YProperty, slideYAnimation);
+	}
+}

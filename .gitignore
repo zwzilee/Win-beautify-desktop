@@ -4,3 +4,9 @@ session.log
 error.log
 failures.log
 *.pdb
+
+# 构建产物（source/ 里的 dotnet build 输出）
+source/**/bin/
+source/**/obj/
+source/*/bin/
+source/*/obj/

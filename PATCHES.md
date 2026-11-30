@@ -1,0 +1,103 @@
+# GlassBoard 修复记录（v0.9.22.5 基线）
+
+本仓库同时保存两样东西：
+
+| 路径 | 内容 |
+| --- | --- |
+| `/`（根目录） | 官方 v0.9.22.5 便携版原样文件（基线，未改动） |
+| `source/` | 上游源码 `llm147369/GlassBoard-Source@ffc91a3`（main），已含本仓库的修复 |
+| `dist/GlassBoard.exe` | 用 `source/` 构建出的修复版主程序（可直接覆盖到便携版目录，其余文件不变） |
+
+## 一、先确认：0.9.22.5 官方包已含两处历史修复
+
+上游 issue 仍标 open，但代码与二进制里都已修好，不需要重复改：
+
+1. **issue #2（`IconNormalizer.Prune()` 集合已修改）** —— `source/src/GlassBoard/IconNormalizer.cs:55-77`
+   已是「先收集待删 key、枚举结束后统一 Remove」的写法，`Prune()` 只在 `lock (glyphLock)` 内调用，
+   不再在 `foreach` 中改 `Dictionary`。原崩溃栈（`IconNormalizer.cs:62` 抛
+   `System.InvalidOperationException: 集合已修改`）在源码层已不成立。
+
+2. **issue #5（中文用户名在线更新「假成功」）** —— `source/src/GlassBoard/OnlineUpdate.cs:443-506`
+   已改为「脚本只写纯 ASCII，路径经环境变量 `GB_EXTRACT` / `GB_APPDIR` 以 Unicode 传入」：
+   ```csharp
+   "robocopy \"%GB_EXTRACT%\" \"%GB_APPDIR%\" /E /IS /IT /R:1 /W:1 /NFL /NDL /NJH /NJS >nul",
+   ...
+   File.WriteAllLines(script, lines, Encoding.ASCII);   // 内容纯 ASCII，路径不在脚本字面量里
+   psi.EnvironmentVariables["GB_EXTRACT"] = extractedDir;
+   ```
+   实测证据：官方 `GlassBoard.exe` 的 UTF-16 字符串表里存在 `GB_EXTRACT`（偏移 577478），
+   ASCII 表里不存在——说明发布二进制就是这套逻辑。`Encoding.ASCII` 在这里不再造成中文路径损坏。
+
+## 二、patch 001：修复 issue #1「开机自启后点 Dock 卡死」（诊断 + 缓解）
+
+### 症状与既有观察
+- Win11 build 26200、便携版在非系统盘、启用开机自启（`--startup`）→ 登录后点 Dock 无响应；
+  手动重开正常。进程属性 `Responding=true`，`session.log` 里没有崩溃或异常，没有调用栈可看。
+
+### 根因分析（代码层）
+`source/src/GlassBoard/Controller.cs` 的 `CompleteDeferredServices()`：Dock 首帧之后，
+非关键初始化（自动更新、通知监听、微信气泡 Hook、聊天气泡读取、组件、灵动岛、桌面同步、
+图标预热）**原先是一整段同步调用**，全部在同一次 UI 线程回调里跑完。
+
+登录风暴期间这些步骤的首次 COM/UIA/WinRT 调用（`NotificationCenter` 的 UIA、`WeChatNotifier`
+的 WinEvent Hook、`IslandHub` 的窗口初始化、`SyncDesktop` 的桌面枚举）都可能各阻塞 UI 线程
+数百毫秒到数秒。它们叠在一起时，**用户点击 Dock 的输入事件排在整段初始化后面**，
+表现就是「Dock 出来了，点它没反应」；手动重开之所以正常，是因为此时系统服务已经是热的。
+
+### 改动
+1. `Controller.cs`：`CompleteDeferredServices()` 改成把 10 个步骤装进队列，由新增的
+   `RunDeferredStep()` **逐步**以 `DispatcherPriority.Background` 投递，一步一个回调，
+   步与步之间 WPF 会先处理 `Input` 优先级的点击/悬停 —— Dock 不再被整段初始化挡住。
+   - 每步独立 try/catch（沿用原策略：灵动岛失败不影响 Dock/主界面）。
+   - 单步耗时 ≥300ms 记 `START service=<名字> ms=<耗时>`，开机慢步骤可直接定位。
+   - 队列首尾记 `START phase=services-queued steps=10` / `START phase=services-done`。
+2. `Program.cs`：新增 `internal static volatile string UiBreadcrumb`，记录 UI 线程「当前在干什么」。
+   分步器与 Dock 点击路径（`Controller.Toggle`）都会更新它。
+3. `HealthMonitor.cs`：新增 `Breadcrumb()`，卡顿上报带上当前 UI 步骤，例如
+   ```
+   卡顿 UI 线程响应延迟约 4485 ms（高频探针；用户空闲 31766 ms；当前 UI 步骤：dock-toggle:open）
+   ```
+   下次再「点 Dock 卡死」，`%LocalAppData%\GlassBoard\failures.log` 里能直接看到停在哪一步，
+   不必再让用户手工抓堆栈。
+
+### 构建
+`source/src/GlassBoard.csproj` 是 SDK 风格 + `LangVersion 14.0` + `net48`，需要 .NET SDK 10：
+
+```powershell
+# 一次性：dotnet-install.ps1 -Channel 10.0 -InstallDir <dir>
+cd source\src
+dotnet build GlassBoard.csproj -c Release -o ..\..\dist
+```
+`source/lib/WebView2Loader.dll`、`source/lib/NPSMLib.dll`、`source/lib/Interop.UIAutomationClient.dll`
+是 csproj 的必需引用，已随仓库提供（`NPSMLib.dll` 为运行时原生媒体库）。
+
+### 实测验证（Windows 11 build 26200，x64，.NET Framework 4.8）
+把 `dist/GlassBoard.exe` 覆盖到便携版目录，`--startup` 启动、清空用户配置模拟首次登录：
+
+```
+START phase=config-import ms=62
+START phase=controller ms=812
+START phase=watcher ms=828
+START phase=services-queued steps=10 ms=2828
+NOTIFY started event=False pollMs=10000
+WEIXIN start ... CHAT start hook ret=True
+WIDGET SYNC enabled= panels=0
+ISLAND start enabled=False
+BOARD open total=191ms build=74ms backdrop=1ms
+WARM icons done n=32
+START phase=services-done ms=4469
+```
+
+- 进程存活、`Responding=True`、无 `error.log`（仅历史 `RegisterHotKey: 外观设置 Ctrl + Alt + S`
+  告警，程序按设计 fallback 到 `Ctrl + Alt + B`）、`failures.log` 无记录。
+- 初始化结束后 Ctrl+Alt+Space 触发面板：`BOARD open total=5ms build=3ms` —— 输入路径正常。
+- 诊断自证：对 Dock 的 UI 线程 `SuspendThread` 10 秒，`failures.log` 立即逐秒落盘
+  `卡顿 ... 当前 UI 步骤：dock-toggle:open`，恢复后计时归零 —— 面包屑链路有效。
+
+## 三、仍未闭环
+
+- **奇安信安盾信任目录**：`D:\QiAnXin\QAXSecurity\DB\dstrustedzone.db`（SQLite，表 `DSTRUSTITEM`）
+  被服务独占，`QAXDefender` 受自我保护保护无法停止，写入拒绝访问；安装目录无 trust CLI；
+  UI 为 Qt5，UIA 不可自动化。只能人工在奇安信界面「信任区 → 添加目录」加入本程序目录。
+- **WSC 里的 McAfee 残留 provider 键**（`HKLM\SOFTWARE\Microsoft\Security Center\Provider\Av\{0BE13B34-...}`）：
+  管理员与 SYSTEM 均被拒（受保护键），不影响功能，仅安全中心可能仍显示一条 McAfee 记录。
