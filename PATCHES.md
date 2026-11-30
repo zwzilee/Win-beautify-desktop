@@ -133,3 +133,27 @@ START phase=services-done ms=4469
    ```
    启动到全部服务就绪 3.7 s；随后 Ctrl+Alt+Space → `BOARD open total=114ms`，输入路径正常，
    `failures.log` 无记录。
+
+## 五、patch 002：修复面板文字在低透明度下看不清
+
+### 症状
+玻璃透明度被推荐配置写成 10%（`GlassMaterials.cs:40` 换算 `color.A = round(percent*255/100)` = alpha 25），
+磁贴标签是 12px 白字，背后又是亮壁纸/亮网页，实测完全糊在一起；
+且 `LiveBlur=false`、`BlurOverride=0` 时不做虚化，Layered 窗口（exStyle 0x80088）把背后的浏览器窗口直接透出来。
+
+### 改动（`source/src/GlassBoard/BoardWindow.cs`，磁贴标签处）
+- 先按列宽算 `captionRoom`，标签 `MaxWidth = max(12, captionRoom-12)`，不再溢出格。
+- 标签外包一层 `Border`（`CornerRadius=7`，`Padding=(6,1,6,1)`，深色主题 `ARGB(120,0,0,0)`、浅色主题 `ARGB(152,255,255,255)`），
+  文字再加 `DropShadowEffect{BlurRadius=2, ShadowDepth=1, Direction=270, Opacity=0.65}`。
+- 只改标签本身，不动用户选定的大面板透明度；**不要**只加 DropShadow（白字+白晕在亮背景上实测无效）。
+
+### 配置侧
+- `%LocalAppData%\GlassBoard\layout.json` 是单行 JSON，`GlobalStyle.Unify=true` 时生效值取 `GlobalStyle.OpacityPercent`。
+- 该文件由程序启动时重新序列化，用 `ConvertTo-Json` 回写会被重置回 10；必须直接对原文做字符串替换
+  `"OpacityPercent":10,`（4 处：顶层 / Dock / GlobalStyle / Widgets）→ 88。
+- 采用值：面板 / Dock / Widgets / GlobalStyle 全部 88（10% 几乎全透，88 背光文字不再透出，仍保留玻璃观感）。
+
+### 实测（Windows 11 26200）
+- 76%：标签清晰，但仍能看到背后窗口文字（`%TEMP%\gb_chip.png`）。
+- 88%：`REFL judge effective=88.0 unify=true`，`BOARD open total=188ms build=64ms`，
+  标签黑底白字清晰、背后 DSH 文字不再透出（`%TEMP%\gb_88.png`）；`HOTKEY init done active=7 errors=0`。

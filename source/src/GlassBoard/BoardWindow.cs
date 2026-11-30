@@ -2354,14 +2354,35 @@ public class BoardWindow : GlassWindow
 				Margin = new Thickness(0.0, 0.0, 0.0, 8.0)
 			});
 		}
-		stackPanel.Children.Add(new TextBlock
+		// 大面板玻璃可以很透（透明度 10% 时标签直接糊在壁纸或背后的浏览器窗口上，
+		// 白字白底实测完全看不清）。标签改用「药丸底」：文字压一层柔光 + 一层同极性
+		// 半透明圆角底，深色主题黑底白字、浅色主题白底深字；只改标签本身，
+		// 不动用户选定的整块玻璃透明度。
+		double captionRoom = Math.Max(20.0, ((Tiles.ActualWidth > 0.0) ? Tiles.ActualWidth : (Width - 104.0)) / (double)columns - 2.0 * C.Prefs.BoardIconGap - 10.0);
+		TextBlock caption = new TextBlock
 		{
 			Text = a.Name,
 			Foreground = TextBrush,
 			FontSize = 12.0,
 			TextAlignment = TextAlignment.Center,
 			TextTrimming = TextTrimming.CharacterEllipsis,
-			MaxWidth = Math.Max(20.0, ((Tiles.ActualWidth > 0.0) ? Tiles.ActualWidth : (Width - 104.0)) / (double)columns - 2.0 * C.Prefs.BoardIconGap - 10.0)
+			MaxWidth = Math.Max(12.0, captionRoom - 12.0)
+		};
+		caption.Effect = new System.Windows.Media.Effects.DropShadowEffect
+		{
+			BlurRadius = 2.0,
+			ShadowDepth = 1.0,
+			Direction = 270.0,
+			Opacity = 0.65,
+			Color = (LightTheme ? System.Windows.Media.Colors.White : System.Windows.Media.Colors.Black)
+		};
+		stackPanel.Children.Add(new Border
+		{
+			CornerRadius = new CornerRadius(7.0),
+			Padding = new Thickness(6.0, 1.0, 6.0, 1.0),
+			HorizontalAlignment = HorizontalAlignment.Center,
+			Background = new SolidColorBrush(LightTheme ? Color.FromArgb(152, byte.MaxValue, byte.MaxValue, byte.MaxValue) : Color.FromArgb(120, 0, 0, 0)),
+			Child = caption
 		});
 		grid.Children.Add(new Border
 		{
