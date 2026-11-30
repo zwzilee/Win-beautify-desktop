@@ -110,3 +110,26 @@ START phase=services-done ms=4469
     结论是这个信任目录不是必须的，属于预防性设置。
 - **WSC 里的 McAfee 残留 provider 键**（`HKLM\SOFTWARE\Microsoft\Security Center\Provider\Av\{0BE13B34-...}`）：
   管理员与 SYSTEM 均被拒（受保护键），不影响功能，仅安全中心可能仍显示一条 McAfee 记录。
+
+## 四、装到本机（已执行，记录一下做法）
+
+1. 备份官方 exe：`_backup\GlassBoard-official-0.9.22.5.exe`（`_backup/` 已加进 `.gitignore`）。
+2. 覆盖：`dist\GlassBoard.exe` → 根目录 `GlassBoard.exe`（1802240 B，其余便携文件不动）。
+3. 首次运行会弹「GlassBoard-Source · 推荐配置」，选**是**，程序据此写出
+   `%LocalAppData%\GlassBoard\layout.json` 并把 `DefaultConfig.json` 改名为 `.done`——
+   这个 `.done` 很关键：它保证以后（含开机自启）不再弹这个模态框。
+4. 开机自启 = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `GlassBoard` 值：
+   `"D:\Tentern\Downlaod\GlassBoard\GlassBoard.exe" --startup`
+   （`StartupService.cs:10-14`；`StartupApproved\Run` 下**不要**留禁用标记，
+   `StartupRules.Enabled` 判定 `approved[0]` 为 3 或 7 即视为已禁用）。
+5. 实测（直接执行 Run 键里那条命令，等于开机场景）：
+   ```
+   START phase=enter ... CLR=4.0.30319.42000
+   START phase=config-import ms=188   ← .done 生效，不再弹框
+   START phase=controller ms=922
+   START phase=services-queued steps=10 ms=2969
+   START phase=services-done ms=3688
+   HOTKEY init done active=7 errors=0
+   ```
+   启动到全部服务就绪 3.7 s；随后 Ctrl+Alt+Space → `BOARD open total=114ms`，输入路径正常，
+   `failures.log` 无记录。

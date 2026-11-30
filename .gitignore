@@ -10,3 +10,6 @@ source/**/bin/
 source/**/obj/
 source/*/bin/
 source/*/obj/
+
+# 官方原版 exe 备份（不入库）
+_backup/
