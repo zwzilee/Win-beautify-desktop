@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -1428,7 +1428,7 @@ public class DockWindow : GlassWindow
 		double glassLum = (0.2126 * (double)(int)glass.R + 0.7152 * (double)(int)glass.G + 0.0722 * (double)(int)glass.B) / 255.0;
 		double t = Math.Max(0.0, Math.Min(1.0, o.OpacityPercent / 100.0));
 		// 半透明玻璃叠在桌面上：桌面亮度按主题估计（浅色主题桌面偏亮 0.55 / 深色主题偏暗 0.12）
-		double desktopLum = (light ? 0.55 : 0.12);
+				double desktopLum = ((light || t <= 0.005) ? 0.55 : 0.12);
 		double lum = t * glassLum + (1.0 - t) * desktopLum;
 		return (lum < 0.5 ? System.Windows.Media.Colors.White : System.Windows.Media.Colors.Black);
 	}
@@ -1725,6 +1725,23 @@ public class DockWindow : GlassWindow
 		}
 		return effective <= 0.5;
 	}
+
+	// 玻璃板被关掉时（Dock 不透明度 0）背后没有板子压底，深色主题默认的白字/白图标会直接糊在
+	// 亮壁纸上（用户反馈「把背景板去掉，白色图标改成黑色」）：此时把文字与图标一律切成深色，
+	// 开回玻璃板则恢复按材质 tint / 主题判定的原有配色。
+	protected override void ConfigureGlass(DockOptions options, MaterialOptions material = null)
+	{
+		base.ConfigureGlass(options, material);
+		bool noBoard = DockGlassFullyTransparent();
+		ForceLightText = (noBoard ? false : (bool?)null);
+		if (noBoard != lastNoBoard)
+		{
+			lastNoBoard = noBoard;
+			Store.Trace("DOCK noBoard=" + noBoard + " icons=" + (noBoard ? "dark" : "auto"));
+		}
+	}
+
+	private bool lastNoBoard;
 
 	// 图标倒影：位图管线镜像（TransformedBitmap 翻转+裁剪）+ 自上而下渐隐。
 	// 不用 VisualBrush（按钮 BitmapCache 下会空白）、不用 RenderTransform 翻转（与 ClipToBounds 组合在分层窗口渲染异常）。

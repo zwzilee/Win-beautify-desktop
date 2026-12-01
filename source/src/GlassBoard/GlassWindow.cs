@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -97,9 +97,14 @@ public class GlassWindow : Window
 		}
 	}
 
+	// 背景玻璃被关掉（不透明度 0、无板子压底）时背后就是壁纸/桌面图标：深色主题默认的
+	// 白色字形会直接糊在亮壁纸上（用户反馈「白色图标看不清，改成黑色」）。该开关由子窗口按
+	// 自己的玻璃状态设置；null = 跟随材质 tint 与主题的原有判定。
+	protected bool? ForceLightText;
+
 	// 表面实际是深色时（深色主题，或浅色主题下材质 tint 为深色调），文字必须切浅色，
 	// 否则深色 tint 压底后深色文字不可读（A6：修复 浓郁深色 等深 tint 材质发灰发暗）。
-	protected bool DarkSurface => GlassMaterials.DarkSurface(CurrentMaterial, LightTheme);
+	protected bool DarkSurface => ForceLightText ?? GlassMaterials.DarkSurface(CurrentMaterial, LightTheme);
 
 	// 高频访问的文字画刷：缓存 + Freeze（冻结后免每帧重新校验/克隆，动画期少走两次分配与
 	// 冻结态画刷可直接上渲染通道；仅用于 Foreground/CaretBrush 等静态用途，绝不动画）。
@@ -135,7 +140,7 @@ public class GlassWindow : Window
 		}
 	}
 
-	protected void ConfigureGlass(DockOptions options, MaterialOptions material = null)
+	protected virtual void ConfigureGlass(DockOptions options, MaterialOptions material = null)
 	{
 		BlurRadius = options.BlurRadius;
 		EdgeStrength = options.EdgeStrength;

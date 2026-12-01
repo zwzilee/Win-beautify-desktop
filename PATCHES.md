@@ -157,3 +157,26 @@ START phase=services-done ms=4469
 - 76%：标签清晰，但仍能看到背后窗口文字（`%TEMP%\gb_chip.png`）。
 - 88%：`REFL judge effective=88.0 unify=true`，`BOARD open total=188ms build=64ms`，
   标签黑底白字清晰、背后 DSH 文字不再透出（`%TEMP%\gb_88.png`）；`HOTKEY init done active=7 errors=0`。
+
+## 六、patch 003：Dock 去掉「背景板」+ 无板时图标转深色
+
+### 需求
+用户截图圈住 Dock：「先把背景板去掉，白色图标改为黑色」。
+
+### 改动
+- `source/src/GlassBoard/GlassWindow.cs`
+  - 新增 `protected bool? ForceLightText;`，`DarkSurface` 改为 `ForceLightText ?? GlassMaterials.DarkSurface(CurrentMaterial, LightTheme)`
+    （材质 tint/主题判定原样保留，只是允许子窗口强制「深色字形」）。
+  - `ConfigureGlass` 改为 `protected virtual`，供 Dock 覆盖。
+- `source/src/GlassBoard/DockWindow.cs`
+  - 覆盖 `ConfigureGlass`：`DockGlassFullyTransparent()` 为真时 `ForceLightText = false`（图标/文字/标签转深色），否则 `null` 跟随原判定；
+    状态切换时记 `DOCK noBoard=true icons=dark`。
+  - `RunMarkerColor` 的桌面亮度估计：`t <= 0.005`（无板）时按亮壁纸 0.55 估计，运行指示点由白转黑。
+- 配置：`GlobalStyle.Unify` 关掉（`Dock` 与面板解耦），面板/组件 88%，`Dock.OpacityPercent = 0`（100% 全透 = 没有板子）。
+  **注意**：`layout.json` 必须写成 **UTF-8 无 BOM**——PowerShell 5.1 的 `Set-Content -Encoding UTF8` 会写 BOM，
+  `DataContractJsonSerializer` 直接抛 `遇到意外字符"ï"`，程序会弹「已从安全副本恢复布局」并把改动全部回滚（本机踩过）。
+
+### 实测（Windows 11 26200）
+- 日志：`DOCK noBoard=True icons=dark`，`REFL judge effective=0.0 unify=false dock=0.0`，进程 Responding=True。
+- 截图核对（DPI 感知捕获，Dock 物理矩形 460,888–1461,1021）：板子完全消失、背后窗口内容直接可见，
+  电源/齿轮/显示器/手柄等系统图标与回收站、此电脑全部转成深色，与壁纸对比清楚。
