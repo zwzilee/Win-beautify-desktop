@@ -48,20 +48,12 @@ public static class FullscreenState
 	[DllImport("user32.dll")]
 	private static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);
 
-	[DllImport("user32.dll")]
-	private static extern int GetWindowLong(IntPtr window, int index);
-
-	// 普通「最大化」的窗口同样会铺满显示器（任务栏自动隐藏时尤其明显），
-	// 它带 WS_THICKFRAME（可拖动改变大小）——真全屏（游戏/浏览器 F11）是 WS_POPUP 无边框。
-	// 只按矩形判定会把最大化窗口误算成全屏，壁纸就一直静音不回来。
-	private static bool LooksFullscreenByStyle(IntPtr window)
+	// 判定口径（按用户要求）：普通「最大化」窗口也算全屏——它盖满工作区（任务栏可见时）
+	// 或整块显示器（任务栏自动隐藏时）。此外真全屏（游戏独占 / 浏览器 F11）盖满整块显示器。
+	// 两者任一成立就返回 true，壁纸让位静音。
+	private static bool Covers(RECT rect, RECT target)
 	{
-		int style = GetWindowLong(window, -16);
-		if ((style & 0x00040000) != 0)
-		{
-			return false;
-		}
-		return true;
+		return rect.Left <= target.Left && rect.Top <= target.Top && rect.Right >= target.Right && rect.Bottom >= target.Bottom;
 	}
 
 	public static bool Active()
@@ -90,10 +82,6 @@ public static class FullscreenState
 		{
 			return false;
 		}
-		if (rect.Left <= info.Monitor.Left && rect.Top <= info.Monitor.Top && rect.Right >= info.Monitor.Right)
-		{
-			return rect.Bottom >= info.Monitor.Bottom && LooksFullscreenByStyle(foregroundWindow);
-		}
-		return false;
+		return Covers(rect, info.Monitor) || Covers(rect, info.Work);
 	}
 }

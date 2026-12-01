@@ -402,3 +402,19 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 3. 关闭全屏窗口：`13:47:59 fullscreen=0` → `applied=unmute` → `wake stage=direct audio="SA40,SA0"`
    （两个音频元素都在 playing，进度 40 秒），随后 6 秒内无再次静音。
 4. 最终构建 0 错误，exe 1,816,064 B，已覆盖程序目录并 `--startup` 重启。
+## 十二、patch 012：把「最大化窗口」也按全屏处理（按用户要求）
+
+用户口径：**普通最大化窗口也要算全屏**——壁纸静音让位；退出最大化/退出全屏后声音必须恢复。
+
+### 改动（`source/src/GlassBoard/FullscreenState.cs`）
+- 撤销 patch 011 的 `WS_THICKFRAME` 排除（那条会把最大化窗口判成非全屏，与用户要求相反）。
+- 新增 `Covers(rect, target)`：前台窗口矩形 **盖满整块显示器**（真全屏 / 任务栏自动隐藏的最大化）
+  **或盖满工作区**（任务栏可见时的最大化）都算全屏 → 返回 true。
+- 保留 patch 011 的其它修复（挂起落地再唤醒、`gateEpoch`、`WakeAudio`、1.2 秒看门狗），
+  以及 `FullscreenWatch` 里 `QUNS_BUSY` 需连续两次才判定。
+
+### 实测（Win11 26200，1920×1080，任务栏可见）
+1. 最大化 DSH 窗口：`13:50:49 gate fullscreen=1 reason=foreground-rect` → `applied=mute` → `suspend ok=True`。
+2. 还原窗口：`13:51:25 fullscreen=0` → `applied=unmute` → `wake stage=direct audio="SA0,SA0"`（两个音频元素均 playing）。
+3. 连续两轮「最大化 → 还原」：`mute 23→24`、`unmute 21→22`，每次还原都跟着一次 `wake … audio="S…"`，没有卡在静音或挂起态。
+4. 最终构建 0 错误，exe 1,816,064 B，已覆盖程序目录并 `--startup` 重启。
