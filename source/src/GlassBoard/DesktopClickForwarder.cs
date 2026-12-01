@@ -17,6 +17,7 @@ namespace GlassBoard
 	internal static class DesktopClickForwarder
 	{
 		private const int WH_MOUSE_LL = 14;
+		private const int WM_MOUSEMOVE = 0x0200;
 		private const int WM_LBUTTONDOWN = 0x0201;
 		private const int WM_LBUTTONUP = 0x0202;
 
@@ -113,7 +114,7 @@ namespace GlassBoard
 		{
 			try
 			{
-				if (nCode >= 0 && target != IntPtr.Zero && (wParam == (IntPtr)WM_LBUTTONDOWN || wParam == (IntPtr)WM_LBUTTONUP))
+				if (nCode >= 0 && target != IntPtr.Zero && (wParam == (IntPtr)WM_MOUSEMOVE || wParam == (IntPtr)WM_LBUTTONDOWN || wParam == (IntPtr)WM_LBUTTONUP))
 				{
 					MSLLHOOKSTRUCT data = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
 					IntPtr hit = WindowFromPoint(new POINT { x = data.pt.x, y = data.pt.y });
@@ -124,6 +125,12 @@ namespace GlassBoard
 						{
 							IntPtr l = (IntPtr)((client.y << 16) | (client.x & 0xFFFF));
 							PostMessage(target, (uint)(int)wParam, (IntPtr)1, l);
+							if ((int)wParam == WM_MOUSEMOVE)
+							{
+								// 浏览器输入管线需要"当前位置"才做命中测试：只发按下/抬起时
+								// PIXI/Chromium 拿不到指针位置，点击落不到触摸区上。
+								return CallNextHookEx(hook, nCode, wParam, lParam);
+							}
 							startCount++;
 							if (startCount <= 4 || startCount % 200 == 0)
 							{
