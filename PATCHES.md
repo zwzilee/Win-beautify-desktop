@@ -226,3 +226,23 @@ START phase=services-done ms=4469
 `0x80088 → 0x80080`；PrintWindow 抓 Dock 只剩 13 个图标、无豆腐块；
 运行列表图标变深色线条；按 Ctrl+Alt+Space 开面板时它位于前台普通窗口之下
 （Steam 窗口在前、面板透出，说明层级已降到桌面层）。
+## 九、patch 006：无板 Dock 在动态壁纸/亮壁纸下的图标与文字可读性
+
+### 症状
+`Dock.OpacityPercent = 0`（无背景板）+ 4K 动态视频壁纸时，Dock 直接压在视频帧上：深色线条图标在高亮水面、星空、浅色网页壁纸里轮廓糊成一团，用户截图圈出的「机柜图标」和标签文字几乎读不出来。
+
+### 根因
+1. patch 003 把剪影图标改成「深色」（`DarkSurface=false`）后，只有颜色变了，**没有任何背衬**——浅色壁纸上深色细线对比度不足，深色壁纸上又会消失。
+2. 标签颜色取 `IconPacks.AccentColor(Dock.Accent)`，用户 Accent 是浅色 → 浅字压在亮壁纸上等于隐形。
+3. 图标是 42px 位图 + 倒影，没有「描边/暗角」这类最小可读性保障。
+
+### 改动（`src/GlassBoard/DockWindow.cs`）
+- 新增 `private void ApplyGlyphBacklight(FrameworkElement element)`：`!DarkSurface` 时给**单色剪影/线条图标**加一圈白色柔光（`DropShadowEffect{BlurRadius=8, ShadowDepth=0, Direction=0, Color=White, Opacity=0.85}`）；彩色应用图标不受影响。
+  调用点 4 处：字形 `TextBlock` 分支、矢量 `Bitmapize` 输出、`SystemGlyph()` 的自定义图标、`SystemGlyph()` 的运行列表 2.5D 图标。
+- 每个图标正后方垫一层**极淡径向暗角**（`Border`，`1.34×iconSize`、`RadialGradientBrush` 从 `ARGB(104,0,0,0)` 到全透明、`RadiusX/Y=0.5`、`IsHitTestVisible=false`），只在 `!DarkSurface` 时插入 `grid2.Children.Insert(0, scrim)`；视觉上仍是「无板 Dock」，但轮廓在任何壁纸上立得住。
+- 标签：`Foreground = DarkSurface ? AccentColor(Accent) : RGB(20,20,24)`，并同样加白色柔光描边。
+
+### 实测
+- 构建 0 错误，exe 1,805,824 B，`DOCK noBoard=True icons=dark` → `VIDEOWALL playback state: playing`。
+- 桌面截图 `%TEMP%\gb_dock_scrim.png`（1001×140 裁切）：回收站/电源/齿轮/布局/机柜/显示器/手柄/文件夹在 4K 视频帧上轮廓可辨，暗角只在图标周围一小块，没有整条板的观感。
+- Steam + Wallpaper Engine 已卸载，壁纸来自 `D:\Tentern\Downlaod\walls\`（尤诺 522.3 MB / 亚托莉 141.5 MB / 爱丽丝 L2D 70.5 MB），与 Steam 解耦。

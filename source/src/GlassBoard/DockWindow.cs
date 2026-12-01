@@ -1980,6 +1980,7 @@ public class DockWindow : GlassWindow
 				UseLayoutRounding = true
 			};
 			TextOptions.SetTextFormattingMode(element, TextFormattingMode.Display);
+			ApplyGlyphBacklight(element);
 		}
 		else
 		{
@@ -2001,6 +2002,7 @@ public class DockWindow : GlassWindow
 			if (bmpEl != null)
 			{
 				element = bmpEl;
+				ApplyGlyphBacklight(element);
 			}
 		}
 		StackPanel stackPanel = new StackPanel
@@ -2037,7 +2039,7 @@ public class DockWindow : GlassWindow
 				Text = labelText,
 				FontFamily = new System.Windows.Media.FontFamily("Segoe UI, Microsoft YaHei UI"),
 				FontSize = 12.0,
-				Foreground = new System.Windows.Media.SolidColorBrush(IconPacks.AccentColor(C.Prefs.Dock.Accent)),
+				Foreground = new System.Windows.Media.SolidColorBrush(DarkSurface ? IconPacks.AccentColor(C.Prefs.Dock.Accent) : System.Windows.Media.Color.FromRgb(20, 20, 24)),
 				TextAlignment = TextAlignment.Center,
 				TextTrimming = TextTrimming.CharacterEllipsis,
 				MaxWidth = double.PositiveInfinity,
@@ -2065,6 +2067,18 @@ public class DockWindow : GlassWindow
 			dockLabel.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
 			dockLabel.Width = Math.Ceiling(Math.Min(dockLabel.DesiredSize.Width, capWidth));
 			dockLabel.MaxWidth = capWidth;
+			// 无背景板时标签直接压在壁纸上：加一圈白色柔光描边，亮壁纸/水光/星空下都能读清
+			if (!DarkSurface)
+			{
+				dockLabel.Effect = new System.Windows.Media.Effects.DropShadowEffect
+				{
+					BlurRadius = 6.0,
+					ShadowDepth = 0.0,
+					Direction = 0.0,
+					Color = System.Windows.Media.Colors.White,
+					Opacity = 0.9
+				};
+			}
 			stackPanel.Children.Add(dockLabel);
 		}
 		Grid grid2 = new Grid
@@ -2072,6 +2086,32 @@ public class DockWindow : GlassWindow
 			IsHitTestVisible = false
 		};
 		grid2.Children.Add(stackPanel);
+		if (!DarkSurface)
+		{
+			// 无背景板 + 动态/亮色壁纸：每个图标正后方垫一层极淡的径向暗角。
+			// 只压暗图标周围一小块（半径约半个图标），视觉上仍是「无板 Dock」，
+			// 但深色轮廓在任何壁纸（亮水面、星空、浅色网页）上都能立住。
+			Border scrim = new Border
+			{
+				Width = iconSize * 1.34,
+				Height = iconSize * 1.34,
+				CornerRadius = new CornerRadius(iconSize),
+				HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+				VerticalAlignment = VerticalAlignment.Center,
+				IsHitTestVisible = false,
+				Background = new System.Windows.Media.RadialGradientBrush(
+					System.Windows.Media.Color.FromArgb(104, 0, 0, 0),
+					System.Windows.Media.Color.FromArgb(0, 0, 0, 0))
+				{
+					MappingMode = System.Windows.Media.BrushMappingMode.RelativeToBoundingBox,
+					GradientOrigin = new System.Windows.Point(0.5, 0.5),
+					Center = new System.Windows.Point(0.5, 0.5),
+					RadiusX = 0.5,
+					RadiusY = 0.5
+				}
+			};
+			grid2.Children.Insert(0, scrim);
+		}
 		if (o.IconRipple)
 		{
 			// 点击波纹：按下图标时从鼠标点击点向外扩散的圆形水波，约束在内容区域内；
@@ -2291,6 +2331,7 @@ public class DockWindow : GlassWindow
 					Stretch = Stretch.Uniform
 				};
 				RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+				ApplyGlyphBacklight(image);
 				return image;
 			}
 			catch (Exception ex)
@@ -2317,6 +2358,7 @@ public class DockWindow : GlassWindow
 					Stretch = Stretch.Uniform
 				};
 				RenderOptions.SetBitmapScalingMode(runningImage, BitmapScalingMode.HighQuality);
+				ApplyGlyphBacklight(runningImage);
 				return runningImage;
 			}
 		}
@@ -2326,6 +2368,24 @@ public class DockWindow : GlassWindow
 	private static readonly Dictionary<string, ImageSource> customSystemIconCache = new Dictionary<string, ImageSource>();
 
 	// 剪影图标主题自适应：黑底 Dock 上把深色剪影反白、浅色主题上把浅色剪影加深；彩色图标原样保留
+	// 无背景板时图标直接压在壁纸上：给单色剪影/线条图标加一圈白色柔光，
+	// 亮壁纸、水光、星空、深色视频帧下都能保证轮廓清晰（彩色应用图标不处理）。
+	private void ApplyGlyphBacklight(FrameworkElement element)
+	{
+		if (element == null || DarkSurface)
+		{
+			return;
+		}
+		element.Effect = new System.Windows.Media.Effects.DropShadowEffect
+		{
+			BlurRadius = 8.0,
+			ShadowDepth = 0.0,
+			Direction = 0.0,
+			Color = System.Windows.Media.Colors.White,
+			Opacity = 0.85
+		};
+	}
+
 	private ImageSource AdaptIcon(BitmapSource source, bool lightTheme)
 	{
 		try
