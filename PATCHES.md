@@ -339,3 +339,30 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
    `13:06:59 audio gate fullscreen=1 / applied=mute`；F11 退出全屏 →
    `13:07:27 applied=unmute`，再进全屏又 `13:07:30 fullscreen=1 / applied=mute`。
    两个方向都命中，用户设定 `VideoMuted=false` 时恢复出声，`=true` 时保持静音。
+## 十、patch 010：删掉「支持创作者」「在线反馈」两页 + 全屏静音改走挂起
+
+### 一、设置侧边栏删两页
+- `Controller.cs` 删除 `StackPanel creatorPage = func("支持创作者");` 与 `StackPanel feedbackPage = func("在线反馈");`
+  整段（含反馈文案、`feedbackOpen` / `feedbackCopy` 按钮、`bool creatorLoaded` 与 `Action loadCreator`，共 67 行），
+  同时删掉 `tabs.SelectionChanged += ... if (tabs.SelectedIndex == 8) loadCreator();`。
+- 索引不再写死 8：两处 `Math.Min(8, selectedPage)` 改成 `Math.Min(tabs.Items.Count - 1, selectedPage)`，
+  注释更新为「更新(0)/灵动岛(1)/壁纸(2)/面板与主题(3)/Dock DIY(4)/快捷键与开关(5)/桌面组件(6)/通用(7)/使用指南(8)」。
+- `BuildCreatorSupport(...)` 保留为死代码（无调用、无编译影响）。
+- 实测 UIA 读设置窗口 TabItem：`面板与主题 / 灵动岛 / 壁纸 / Dock DIY / 快捷键与开关 / 桌面组件 / 通用`，
+  「支持创作者」「在线反馈」已不存在（截图 `%TEMP%\gb_settings.png`）。
+
+### 二、全屏时壁纸仍有 BGM：IsMuted 不够，改挂起
+- patch 009 的 `CoreWebView2.IsMuted` 对网页壁纸（Live2D 的 Web Audio）实测不生效——
+  日志确实有 `applied=mute`，用户仍听到 BGM。
+- 新增 `source/src/GlassBoard/FullscreenWatch.cs`：`Active(out string reason)` 先问 shell
+  `SHQueryUserNotificationState`（3=D3D 全屏、2=BUSY、4=演示），再退回 `FullscreenState.Active()`（前台矩形），
+  两者都不中返回 `none`。独占全屏 D3D 游戏里前台矩形常常不是整屏，只靠矩形会漏判。
+- `VideoWindow.ApplyGate(bool gated)`：静音时 `IsMuted=true` + `web.Visible=false` +
+  `CoreWebView2.TrySuspendAsync()`（挂起渲染进程，Web Audio 一并停掉）；恢复时 `Resume()`（仅 `IsSuspended`）+ 还原可见 + `ApplyVolume()`。
+- 日志：`VIDEOWALL audio gate fullscreen=1 reason=<d3d-fullscreen|shell-busy:N|foreground-rect|none>`、
+  `VIDEOWALL suspend ok=<True|False|failed:…>`。
+
+### 三、实测（Win11 26200，本机）
+1. 哨兵注入（`%TEMP%\gb_force_fullscreen`，临时 TESTHOOK，已删）：`fullscreen=1 reason=none` → `applied=mute` → `suspend ok=True`；
+   删哨兵 6 秒后 `fullscreen=0` → `applied=unmute`，`PrintWindow` 抓壁纸层画面完整恢复（`%TEMP%\gb_after_resume.png`）。
+2. 最终构建 0 错误，exe 1,812,992 B，已覆盖程序目录并 `--startup` 重启；`services-done ms=5781`，无新增失败记录。

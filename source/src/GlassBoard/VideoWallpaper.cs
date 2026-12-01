@@ -267,11 +267,12 @@ public static class VideoWallpaper
 				{
 					return;
 				}
-				bool fullscreen = FullscreenState.Active();
+				string why;
+				bool fullscreen = FullscreenWatch.Active(out why);
 				if (fullscreen != audioGated)
 				{
 					audioGated = fullscreen;
-					Store.Trace("VIDEOWALL audio gate fullscreen=" + (audioGated ? "1" : "0"));
+					Store.Trace("VIDEOWALL audio gate fullscreen=" + (audioGated ? "1" : "0") + " reason=" + why);
 				}
 				VideoWindow current = window;
 				if (current != null && !current.IsDisposed)
@@ -961,19 +962,95 @@ public class VideoWindow
 	{
 		if (audioGated == value)
 		{
-			// 页面重建（网页壁纸重新导航）后 IsMuted 会随新 CoreWebView2 复位，需要重新落一次；
+			// 页面重建（网页壁纸重新导航）后 IsMuted/挂起状态会随新 CoreWebView2 复位，需要重新落一次；
 			// 用 CoreWebView2 实例比对，避免每秒重复注入脚本。
 			if (value && web != null && web.CoreWebView2 != null && !stopped && !object.ReferenceEquals(gateAppliedTo, web.CoreWebView2))
 			{
 				gateAppliedTo = web.CoreWebView2;
-				ApplyVolume();
+				ApplyGate(true);
 			}
 			return;
 		}
 		audioGated = value;
 		gateAppliedTo = (web != null) ? web.CoreWebView2 : null;
 		Store.Trace("VIDEOWALL audio gate applied=" + (value ? "mute" : "unmute"));
-		ApplyVolume();
+		ApplyGate(value);
+	}
+
+	// 全屏让位：IsMuted 是浏览器级静音，但网页壁纸（Live2D 等）的音频由渲染进程里各自的
+	// AudioContext / 动态元素播放，个别页面（含 Web Audio 直出）不受 IsMuted 约束——实测仍有声。
+	// 因此再叠一层：把 WebView2 隐藏并挂起（TrySuspendAsync 会停掉渲染与音频），退出全屏再恢复。
+	private void ApplyGate(bool gated)
+	{
+		try
+		{
+			if (web == null || stopped)
+			{
+				return;
+			}
+			if (gated)
+			{
+				try
+				{
+					if (web.CoreWebView2 != null)
+					{
+						web.CoreWebView2.IsMuted = true;
+					}
+				}
+				catch (Exception muteEx)
+				{
+					Store.Trace("VIDEOWALL mute failed: " + muteEx.GetType().Name);
+				}
+				try
+				{
+					web.Visible = false;
+				}
+				catch
+				{
+				}
+				try
+				{
+					if (web.CoreWebView2 != null)
+					{
+						System.Threading.Tasks.Task<bool> suspend = web.CoreWebView2.TrySuspendAsync();
+						suspend.ContinueWith(delegate(System.Threading.Tasks.Task<bool> t)
+						{
+							Store.Trace("VIDEOWALL suspend ok=" + (t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion ? t.Result.ToString() : "failed:" + t.Exception?.GetType().Name));
+						});
+					}
+				}
+				catch (Exception suspendEx)
+				{
+					Store.Trace("VIDEOWALL suspend threw: " + suspendEx.GetType().Name);
+				}
+			}
+			else
+			{
+				try
+				{
+					if (web.CoreWebView2 != null && web.CoreWebView2.IsSuspended)
+					{
+						web.CoreWebView2.Resume();
+					}
+				}
+				catch (Exception resumeEx)
+				{
+					Store.Trace("VIDEOWALL resume failed: " + resumeEx.GetType().Name);
+				}
+				try
+				{
+					web.Visible = true;
+				}
+				catch
+				{
+				}
+				ApplyVolume();
+			}
+		}
+		catch (Exception ex)
+		{
+			Store.Trace("VIDEOWALL gate error: " + ex.GetType().Name);
+		}
 	}
 
 	public void SetVolume(double volumePct, bool mutedFlag)
