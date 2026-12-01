@@ -998,6 +998,29 @@ public class VideoWindow
 		ApplyGate(value);
 	}
 
+	// 页面级静音：IsMuted 与挂起都可能失效（Web Audio 直出 / TrySuspendAsync 抛 AggregateException），
+	// 这一层直接操作页面里的 audio/video 元素，暂停并把音量记在 window.__gbSavedVol，恢复时写回。
+	private void PageAudio(bool mute)
+	{
+		try
+		{
+			if (web == null || web.CoreWebView2 == null || stopped)
+			{
+				return;
+			}
+			string js = mute
+				? "(()=>{const m=[...document.querySelectorAll('audio,video')];window.__gbSavedVol=m.map(e=>e.volume);m.forEach(e=>{try{e.muted=true;e.pause()}catch(_){}});return m.length})()"
+				: "(()=>{const m=[...document.querySelectorAll('audio,video')];const v=window.__gbSavedVol||[];m.forEach((e,i)=>{try{e.muted=false;if(v[i]!=null)e.volume=v[i];const p=e.play();if(p&&p.catch)p.catch(()=>{})}catch(_){}});return m.length})()";
+			web.CoreWebView2.ExecuteScriptAsync(js).ContinueWith(delegate(System.Threading.Tasks.Task<string> t)
+			{
+				Store.Trace("VIDEOWALL page audio " + (mute ? "mute" : "restore") + " n=" + (t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion ? t.Result : ("error:" + t.Exception?.GetType().Name)));
+			});
+		}
+		catch (Exception ex)
+		{
+			Store.Trace("VIDEOWALL page audio failed: " + ex.GetType().Name);
+		}
+	}
 	// 全屏让位：IsMuted 是浏览器级静音，但网页壁纸（Live2D 等）的音频由渲染进程里各自的
 	// AudioContext / 动态元素播放，个别页面（含 Web Audio 直出）不受 IsMuted 约束——实测仍有声。
 	// 因此再叠一层：把 WebView2 隐藏并挂起（TrySuspendAsync 会停掉渲染与音频），退出全屏再恢复。
@@ -1023,13 +1046,7 @@ public class VideoWindow
 				{
 					Store.Trace("VIDEOWALL mute failed: " + muteEx.GetType().Name);
 				}
-				try
-				{
-					web.Visible = false;
-				}
-				catch
-				{
-				}
+				PageAudio(true);
 				try
 				{
 					if (web.CoreWebView2 != null)
@@ -1085,6 +1102,26 @@ public class VideoWindow
 
 	// 取消静音：等挂起落地后由这条路径统一唤醒——Resume → 还原可见 → 解除 IsMuted →
 	// 再让页面里的 audio/video 重新 play()，最后探头确认真的在响（paused/currentTime 走没走）。
+		// gate 期间不再隐藏控件：WinForms 控件隐藏会销毁句柄，重新显示时按 640x360 默认尺寸重建，
+		// 壁纸就缩成屏幕中央一小块。恢复后统一按虚拟屏物理像素把控件重新铺满。
+		private void ReassertBounds()
+		{
+			try
+			{
+				if (web == null)
+				{
+					return;
+				}
+				Rect vs = new Rect(VideoWallpaper.GetSystemMetrics(76), VideoWallpaper.GetSystemMetrics(77), VideoWallpaper.GetSystemMetrics(78), VideoWallpaper.GetSystemMetrics(79));
+				VideoWallpaper.MoveWindow(web.Handle, 0, 0, (int)vs.Width, (int)vs.Height, true);
+				Store.Trace("VIDEOWALL bounds reassert w=" + ((int)vs.Width) + " h=" + ((int)vs.Height) + " visible=" + web.Visible);
+			}
+			catch (Exception ex)
+			{
+				Store.Trace("VIDEOWALL bounds reassert failed: " + ex.GetType().Name);
+			}
+		}
+
 	private void ResumeAndWake(string stage)
 	{
 		try
@@ -1106,7 +1143,12 @@ public class VideoWindow
 			}
 			try
 			{
-				web.Visible = true;
+				if (!web.Visible)
+				{
+					web.Visible = true;
+				}
+				ReassertBounds();
+				PageAudio(false);
 			}
 			catch
 			{

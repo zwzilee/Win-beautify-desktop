@@ -418,3 +418,30 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 2. 还原窗口：`13:51:25 fullscreen=0` → `applied=unmute` → `wake stage=direct audio="SA0,SA0"`（两个音频元素均 playing）。
 3. 连续两轮「最大化 → 还原」：`mute 23→24`、`unmute 21→22`，每次还原都跟着一次 `wake … audio="S…"`，没有卡在静音或挂起态。
 4. 最终构建 0 错误，exe 1,816,064 B，已覆盖程序目录并 `--startup` 重启。
+## 十三、patch 013：修「最大化→还原后壁纸缩成中间一小块」+ 页面级静音兜底
+
+用户给的现象：按前面的口径把最大化当全屏后，退出最大化，壁纸只剩屏幕中央约 640×360 一块，
+桌面图标与组件全错位。
+
+### 根因
+- `VideoWindow.ApplyGate(true)` 里为了让声音彻底停，做了 `web.Visible = false`。
+- WebView2 是 WinForms 控件、且句柄被 `SetParent` 挂到裸 WorkerW 窗口下（不经 WPF 视觉树），
+  隐藏会让 `Control` 销毁窗口句柄；恢复时 `Visible = true` 按控件默认尺寸 **640×360** 重建。
+- 而尺寸只在创建时设过一次：`VideoWallpaper.MoveWindow(web.Handle, 0, 0, (int)vs.Width, (int)vs.Height, true)`
+  （`VideoWallpaper.cs:762`，`vs` 取 `GetSystemMetrics(76..79)`）→ 重建后没人再铺满。
+
+### 改动（`source/src/GlassBoard/VideoWallpaper.cs`）
+1. 删掉 gate 里的 `web.Visible = false`（挂起已足够停音频，隐藏是多余的）。
+2. 新增 `private void ReassertBounds()`：按虚拟屏物理像素重新 `MoveWindow` 铺满，
+   日志 `VIDEOWALL bounds reassert w=1920 h=1080 visible=True`。
+3. `ResumeAndWake` 中改为「只有确实被隐藏过才 `Visible = true`」，随后无条件 `ReassertBounds()`。
+4. 新增 `private void PageAudio(bool mute)`：直接对页面里所有 `audio`/`video` 暂停并静音，
+   音量存 `window.__gbSavedVol`，恢复时写回并 `play()`。理由：实测 `TrySuspendAsync()`
+   在网页壁纸下会返回 `failed:AggregateException`，`IsMuted` 对 Web Audio 也不可靠——
+   这一层是兜底，日志 `VIDEOWALL page audio mute n=2` / `restore n=2`。
+
+### 实测（最大化 → 还原，两轮）
+- 静音：`page audio mute n=2`、`suspend ok=failed:AggregateException`（挂了没成功，但页面已静音）。
+- 还原：`bounds reassert w=1920 h=1080 visible=True` → `page audio restore n=2` → `wake … audio="SA19.1,SA0"`。
+- `PrintWindow` 抓壁纸层确认整幅 1920×1080 铺满、人物居中（`docs/patch013-wallpaper-full.png`）。
+- exe 1,817,600 B，已覆盖程序目录并 `--startup` 重启。
