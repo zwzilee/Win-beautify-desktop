@@ -34,6 +34,12 @@ public static class DockLayoutRules
 		return SystemKeys.Contains(key, StringComparer.OrdinalIgnoreCase);
 	}
 
+	// ItemOrder 里的系统入口都长这样：glassboard://dock/<name>
+	private static bool IsSystemKey(string key)
+	{
+		return key != null && key.StartsWith("glassboard://", StringComparison.OrdinalIgnoreCase);
+	}
+
 	public static bool Visible(DockOptions o, string key)
 	{
 		// 收纳整合开启时，此电脑/设置/电源/网络一律不显示在 Dock 上
@@ -65,6 +71,10 @@ public static class DockLayoutRules
 
 	private static List<string> Merge(DockOptions dock, IEnumerable<string> saved, List<string> apps)
 	{
+		// 桌面快捷方式被删掉（卸载软件）后，ItemOrder 里仍留着那条路径：
+		// 图标取不到，Dock 上会留一个豆腐块空位。这里按文件是否存在过滤，
+		// 系统项（glassboard://）不参与判断。
+		apps = apps.Where((string a) => !string.IsNullOrWhiteSpace(a) && (IsSystemKey(a) || System.IO.File.Exists(a))).ToList();
 		HashSet<string> allowed = new HashSet<string>(SystemKeys.Concat(apps), StringComparer.OrdinalIgnoreCase);
 		List<string> list = (saved ?? new string[0]).Where((string k) => k != null && allowed.Contains(k)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 		if (list.Count == 0)

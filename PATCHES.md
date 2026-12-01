@@ -203,3 +203,26 @@ START phase=services-done ms=4469
 - 实测：造了一张 `D:\Tentern\Downlaod\walls\webtest.html`（渐变 + hue-rotate 动画 + `postMessage('ready')`），启动日志
   `VIDEOWALL loading(web): https://vw.local/webtest.html` → `VIDEOWALL web loaded ok=True`，桌面确实显示该页面并持续动画；测完已把 `VideoEnabled` 复位为 false。
 - 仍与 Wallpaper Engine 互斥（`VIDEOWALL blocked by Wallpaper Engine`）；WE 的 web 壁纸依赖 WE 注入的 `wallpaperPropertyListener` 等 API，只能跑通用网页，不能直接跑 WE 场景。
+
+## 八、patch 005：Dock 豆腐块图标 + 运行列表白图标 + 面板沉层
+
+三个症状一起收，都是「图标/窗口颜色没跟着无板状态走」：
+
+1. **Dock 上多出一个空位**（Steam 卸载后 `Dock.ItemOrder` 里仍留着
+   `C:\Users\Public\Desktop\Steam.lnk`）。`DockLayoutRules.Merge()` 现在先把
+   非 `glassboard://` 的条目按 `File.Exists` 过滤一遍，再算 allowed 集合，
+   死链不再在 Dock 上占一个豆腐块。
+2. **运行列表入口的白色机柜图标**：`SystemGlyph()` 里 `kind == "running"` 走
+   `CustomIcons.Running()` 内嵌 2.5D 图标，自适应用的是 `LightTheme`；
+   无板 + 浅色壁纸时 `LightTheme` 仍是 false（深色主题），白色剪影不会被反色。
+   两处 `AdaptIcon(..., LightTheme)` 改为 `AdaptIcon(..., !DarkSurface)`
+   —— 跟随「实际底色深浅」，和 patch 003 的文字/线条图标同一套判定。
+3. **应用启动台还压在所有窗口上**：`GlassWindow` 构造里 `Topmost = true`，
+   `BoardWindow` 补 `Topmost = false` + `Loaded`/`Activated` 时
+   `DesktopWindowPolicy.SinkToDesktopLayer(this)`。两件都要做：只沉层不改属性，
+   WPF 每次 Show 都会按 Topmost=true 重新置顶（实测 exStyle `0x80088` 一直不降）。
+
+实测（本机 Win11 26200）：Dock exStyle `0x80088 → 0x80080`、面板
+`0x80088 → 0x80080`；PrintWindow 抓 Dock 只剩 13 个图标、无豆腐块；
+运行列表图标变深色线条；按 Ctrl+Alt+Space 开面板时它位于前台普通窗口之下
+（Steam 窗口在前、面板透出，说明层级已降到桌面层）。

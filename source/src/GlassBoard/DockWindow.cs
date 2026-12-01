@@ -2280,7 +2280,7 @@ public class DockWindow : GlassWindow
 				string adaptiveKey = cacheKey + "/a" + (LightTheme ? 1 : 0);
 				if (!customSystemIconCache.TryGetValue(adaptiveKey, out ImageSource adaptedImage))
 				{
-					adaptedImage = AdaptIcon(cachedImage as BitmapSource, LightTheme);
+					adaptedImage = AdaptIcon(cachedImage as BitmapSource, !DarkSurface);
 					customSystemIconCache[adaptiveKey] = adaptedImage;
 				}
 				System.Windows.Controls.Image image = new System.Windows.Controls.Image
@@ -2311,7 +2311,7 @@ public class DockWindow : GlassWindow
 			{
 				System.Windows.Controls.Image runningImage = new System.Windows.Controls.Image
 				{
-					Source = AdaptIcon(builtin as BitmapSource, LightTheme),
+					Source = AdaptIcon(builtin as BitmapSource, !DarkSurface),
 					Width = o.IconSize * 1.05,
 					Height = o.IconSize * 1.05,
 					Stretch = Stretch.Uniform

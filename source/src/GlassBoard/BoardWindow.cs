@@ -163,6 +163,24 @@ public class BoardWindow : GlassWindow
 	{
 		C = c;
 		Title = "GlassBoard-Source 应用启动台";
+		// 面板和 Dock 一样要压在壁纸层之上、普通窗口之下：WPF 的 Topmost=false 清不掉
+		// 构造期设上的 WS_EX_TOPMOST，必须显式沉层（详见 DesktopWindowPolicy.SinkToDesktopLayer）。
+		// 两件事缺一不可——只沉层不改属性，WPF 每次 Show 都会按 Topmost=true 重新置顶。
+		Topmost = false;
+		Loaded += delegate
+		{
+			DesktopWindowPolicy.SinkToDesktopLayer(this);
+		};
+		Activated += delegate
+		{
+			if (IsLoaded)
+			{
+				Dispatcher.BeginInvoke(new Action(delegate
+				{
+					DesktopWindowPolicy.SinkToDesktopLayer(this);
+				}), DispatcherPriority.Background);
+			}
+		};
 		AllowDrop = true;
 		// 点击搜索框以外的区域时收起键盘焦点，输入光标不再一直闪烁
 		Root.PreviewMouseDown += delegate
