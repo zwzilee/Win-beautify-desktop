@@ -302,7 +302,7 @@ public static class WallpaperSettingsUi
 			p.Children.Add(main);
 
 			// —— 动态壁纸（视频循环播放，覆盖在静态壁纸之上）——
-			Border vid = Polish.Section("动态壁纸", "选择一段视频作为桌面动态壁纸：循环播放、音量可调，关闭后自动还原静态壁纸。", light);
+			Border vid = Polish.Section("动态壁纸", "选择一段视频或一个网页（.html）作为桌面动态壁纸：循环播放、音量可调，关闭后自动还原静态壁纸。", light);
 			StackPanel vidPanel = (StackPanel)vid.Child;
 			videoStatus = new TextBlock
 			{
@@ -420,6 +420,23 @@ public static class WallpaperSettingsUi
 					Apply();
 					StartVideo();
 					videoStatus.Text = "已导入：" + Path.GetFileName(o.VideoPath);
+				}
+			}));
+			videoActions.Children.Add(FeatureUi.Button("选择网页壁纸…", delegate
+			{
+				Microsoft.Win32.OpenFileDialog dialog = new Microsoft.Win32.OpenFileDialog
+				{
+					Title = "选择网页壁纸（html）",
+					Filter = "网页壁纸|*.html;*.htm|所有文件|*.*",
+					Multiselect = false
+				};
+				if (dialog.ShowDialog() == true)
+				{
+					o.VideoPath = dialog.FileName;
+					o.VideoEnabled = true;
+					Apply();
+					StartVideo();
+					videoStatus.Text = "已导入网页壁纸：" + Path.GetFileName(o.VideoPath) + "（同目录的 css/js/图片按相对路径加载）";
 				}
 			}));
 			videoActions.Children.Add(FeatureUi.Button("停止播放", delegate

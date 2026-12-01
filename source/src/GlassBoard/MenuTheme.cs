@@ -110,9 +110,13 @@ public sealed class MenuTheme
 		{
 			background = tintColor;
 		}
-		byte alpha = (byte)Math.Round(Math.Max(25.0, Math.Min(100.0, opacityPercent)) * 255.0 / 100.0);
+		// 菜单底板必须真的"有底"：25% 几乎全透，壁纸一亮字就糊在背景里，最小给到 82%。
+		byte alpha = (byte)Math.Round(Math.Max(82.0, Math.Min(100.0, opacityPercent)) * 255.0 / 100.0);
 		background.A = alpha;
-		bool darkSurface = GlassMaterials.IsDarkTint(tint) || !light;
+		// 字色按"最终底色的亮度"选，不能按主题选：深色主题 + 白色 tint（用户把材质色调设成
+		// #FFFFFF）时，原来判 darkSurface=true 于是一律白字，结果白底白字完全看不见。
+		double backgroundLum = (0.299 * (double)background.R + 0.587 * (double)background.G + 0.114 * (double)background.B) / 255.0;
+		bool darkSurface = backgroundLum < 0.5;
 		Color ink = (darkSurface ? Hex("#F4F6FC") : Hex("#202635"));
 		Color line = (darkSurface ? Hex("#48566D") : Hex("#CFD7E5"));
 		line.A = alpha;

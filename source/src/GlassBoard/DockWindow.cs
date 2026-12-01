@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -372,6 +372,23 @@ public class DockWindow : GlassWindow
 			desktopRaised = r;
 			ApplyTopmost();
 		});
+		// 桌面层：落在壁纸/桌面图标之上、所有普通窗口之下（以前是 TOPMOST，会盖住别人的程序）
+		Loaded += delegate
+		{
+			DesktopWindowPolicy.SinkToDesktopLayer(this);
+			ApplyTopmost();
+			Store.Trace("DOCK desktop-layer applied");
+		};
+		Activated += delegate
+		{
+			Dispatcher.BeginInvoke(new System.Action(delegate
+			{
+				if (!Topmost)
+				{
+					DesktopWindowPolicy.SinkToDesktopLayer(this);
+				}
+			}), System.Windows.Threading.DispatcherPriority.Background);
+		};
 		ContentGrid.Children.Add(Items);
 		MouseMove += OnDockZoomMove;
 		MouseLeave += OnDockZoomLeave;
@@ -3377,6 +3394,11 @@ public class DockWindow : GlassWindow
 		{
 			Store.Trace("DOCK topmost on=" + on2 + " raised=" + desktopRaised);
 			Topmost = on2;
+		}
+		// 非置顶时必须真的落回桌面层：WPF 的 Topmost=false 清不掉早先设上的 WS_EX_TOPMOST
+		if (!on2 && IsLoaded)
+		{
+			DesktopWindowPolicy.SinkToDesktopLayer(this);
 		}
 	}
 

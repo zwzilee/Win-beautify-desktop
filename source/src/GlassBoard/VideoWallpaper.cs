@@ -766,12 +766,38 @@ public class VideoWindow
 			string dir = System.IO.Path.GetDirectoryName(path);
 			string file = System.IO.Path.GetFileName(path);
 			web.CoreWebView2.SetVirtualHostNameToFolderMapping("vw.local", dir, Microsoft.Web.WebView2.Core.CoreWebView2HostResourceAccessKind.Allow);
-			string videoUrl = "https://vw.local/" + Uri.EscapeDataString(file);
+			string ext = (System.IO.Path.GetExtension(path) ?? "").ToLowerInvariant();
+			if (ext == ".html" || ext == ".htm")
+			{
+				// 网页壁纸：直接导航到用户选的 HTML，同目录的 css/js/图片/字体按相对路径走
+				// vw.local 虚拟主机。页面想回传状态可以 postMessage('ready')，不回传也行——
+				// 导航完成就当已启用，否则状态栏会一直停在"正在启动"。
+				web.CoreWebView2.NavigationCompleted += delegate (object s, Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs e)
+				{
+					if (stopped)
+					{
+						return;
+					}
+					Store.Trace("VIDEOWALL web loaded ok=" + e.IsSuccess + " err=" + e.WebErrorStatus + " : " + path);
+					if (status != null)
+					{
+						Action<string> cb2 = status;
+						DispatcherSafe(cb2, e.IsSuccess ? "网页壁纸已启用。" : ("网页壁纸加载失败（" + e.WebErrorStatus + "），请检查 html 与同级资源。")); 
+					}
+				};
+				string pageUrl = "https://vw.local/" + Uri.EscapeDataString(file);
+				Store.Trace("VIDEOWALL loading(web): " + pageUrl);
+				web.CoreWebView2.Navigate(pageUrl);
+			}
+			else
+			{
+				string videoUrl = "https://vw.local/" + Uri.EscapeDataString(file);
 			string html = "<html style='margin:0;background:#000'><body style='margin:0;overflow:hidden'>" +
 				"<video id='v' src='" + videoUrl + "' playsinline preload='auto' style='width:100vw;height:100vh;object-fit:cover'></video>" +
 				"<script>var v=document.getElementById('v');v.muted=true;v.onerror=function(){window.chrome.webview.postMessage('error:'+(v.error?(v.error.code||0):0));};v.onloadeddata=function(){window.chrome.webview.postMessage('ready');};var reported=false;v.onplaying=function(){if(!reported){reported=true;window.chrome.webview.postMessage('playing');}};v.addEventListener('timeupdate',function(){try{if(v.duration-v.currentTime<=0.25){v.currentTime=0;}}catch(e){}});v.addEventListener('ended',function(){try{v.currentTime=0;v.play();}catch(e){}});var p=v.play();if(p&&p.catch){p.catch(function(e){window.chrome.webview.postMessage('playfail:'+e.name);});}</script></body></html>";
-			Store.Trace("VIDEOWALL loading(webview2): " + path);
-			web.CoreWebView2.NavigateToString(html);
+				Store.Trace("VIDEOWALL loading(webview2): " + path);
+				web.CoreWebView2.NavigateToString(html);
+			}
 			// 渲染进程窗口（Chrome_RenderWidgetHostHWND）异步创建，先静音一次，之后
 			// 每 2 秒补扫直到窗口关闭，防止 Chromium 重建窗口后样式回退。
 			VideoWallpaper.SilenceChromiumChain(source.Handle);

@@ -42,6 +42,89 @@ public static class DesktopWindowPolicy
 		}
 	}
 
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+	private static extern IntPtr FindWindow(string cls, string title);
+
+	[DllImport("user32.dll")]
+	private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr param);
+
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+	private static extern int GetClassName(IntPtr window, System.Text.StringBuilder buffer, int size);
+
+	private delegate bool EnumWindowsProc(IntPtr window, IntPtr param);
+
+	// FindWindow("Progman") 在本机（Win11 26200）返回 0，而同一次 EnumWindows 明明枚举到
+	// class=Progman 的窗口，所以这里改用枚举做兜底，两个都试。
+	private static IntPtr DesktopHostWindow()
+	{
+		IntPtr found = IntPtr.Zero;
+		try
+		{
+			found = FindWindow("Progman", null);
+		}
+		catch
+		{
+			found = IntPtr.Zero;
+		}
+		if (found != IntPtr.Zero)
+		{
+			return found;
+		}
+		EnumWindows(delegate(IntPtr h, IntPtr p)
+		{
+			System.Text.StringBuilder cls = new System.Text.StringBuilder(64);
+			if (GetClassName(h, cls, 64) != 0 && cls.ToString() == "Progman")
+			{
+				found = h;
+				return false;
+			}
+			return true;
+		}, IntPtr.Zero);
+		return found;
+	}
+
+	// 把窗口钉在"桌面层"：壁纸/桌面图标之上、所有普通窗口之下。
+	// 两步都必须做，缺一个都不成立：
+	//   1) 清 WS_EX_TOPMOST —— WPF 在句柄创建前设置 Topmost=false 并不会真正落盘，
+	//      实测 Dock 的 exStyle 一直是 0x80088（LAYERED|TOOLWINDOW|TOPMOST），
+	//      所以它会一直盖在别的程序上面。
+	//   2) 把 owner 设成 Progman —— 有 owner 的窗口永远紧贴 owner 上方排序，
+	//      于是它跟着桌面窗口走，普通窗口最大化就能盖住它（这正是用户要的层级）。
+	public static void SinkToDesktopLayer(Window window)
+	{
+		try
+		{
+			IntPtr handle = new WindowInteropHelper(window).Handle;
+			if (handle == IntPtr.Zero)
+			{
+				return;
+			}
+			IntPtr progman = DesktopHostWindow();
+			if (progman == IntPtr.Zero)
+			{
+				Store.Trace("DESKTOP-LAYER no Progman window, skip sinking");
+				return;
+			}
+			int style = GetWindowLong(handle, -20);
+			int sank = (style | 0x80) & -9;
+			if (sank != style)
+			{
+				SetWindowLong(handle, -20, sank);
+			}
+			// GWL_HWNDPARENT(-8) 对顶层窗口就是 owner
+			if (GetWindowLong(handle, -8) != (int)progman)
+			{
+				SetWindowLong(handle, -8, (int)progman);
+			}
+			// 只刷新框架/样式，不碰 Z 序：owner 关系会自己把它排到 Progman 正上方
+			SetWindowPos(handle, IntPtr.Zero, 0, 0, 0, 0, 51u);
+		}
+		catch (Exception ex)
+		{
+			Store.Log(ex);
+		}
+	}
+
 	public static Rect WorkArea(Window window, bool pointer = false, bool fullScreen = false)
 	{
 		try

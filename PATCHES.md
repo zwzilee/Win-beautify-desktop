@@ -180,3 +180,26 @@ START phase=services-done ms=4469
 - 日志：`DOCK noBoard=True icons=dark`，`REFL judge effective=0.0 unify=false dock=0.0`，进程 Responding=True。
 - 截图核对（DPI 感知捕获，Dock 物理矩形 460,888–1461,1021）：板子完全消失、背后窗口内容直接可见，
   电源/齿轮/显示器/手柄等系统图标与回收站、此电脑全部转成深色，与壁纸对比清楚。
+
+## 七、patch 004：窗口层级回到「桌面层」+ 菜单白底白字 + 网页壁纸
+
+### 1. 层级：Dock 不再置顶
+- 现象：Dock 一直骑在别的程序上面（截图里压在 DSH 窗口底部），用户要求「应该在桌面壁纸层之上，而不是顶层」。
+- 根因（实测）：`GlassWindow` 构造里先 `Topmost = true`，`DockWindow` 之后设 `Topmost = false`——但窗口句柄创建前设的 WPF 属性并不会真正清掉 Win32 的 `WS_EX_TOPMOST`：实测 Dock 的 exStyle 是 `0x80088`（LAYERED|TOOLWINDOW|TOPMOST），所以它始终是置顶窗口。
+- 改动：`DesktopWindowPolicy.SinkToDesktopLayer(Window)`
+  - 清 `WS_EX_TOPMOST`（`(style | 0x80) & ~0x8`），并把 owner（`GWL_HWNDPARENT`）指向桌面窗口 `Progman`；
+  - `FindWindow("Progman", null)` 在本机（Win11 26200）返回 0（EnumWindows 明明枚举到 class=Progman），所以加了 `DesktopHostWindow()`：先 FindWindow，失败再用 `EnumWindows` + `GetClassName` 兜底。
+  - Dock 在 `Loaded`、`Activated`（后台优先级补一次）以及 `ApplyTopmost()` 判定为「非置顶」时都会重新沉一次。
+- 实测：`DOCK desktop-layer applied`；Dock exStyle 变 `0x80080`；`WindowFromPoint(960,950)` 在 DSH 窗口激活时返回 Chrome 渲染窗口（= Dock 已在下面）；最小化后截图 Dock 正常显示在壁纸之上。
+
+### 2. 菜单白底白字（选单看不清）
+- 根因：`MenuTheme.Colors` 用 `GlassMaterials.IsDarkTint(tint) || !light` 决定字色。用户材质色调是 `#FFFFFF`、主题是深色 → 判成「深色表面」用白字，但底板就是白色 tint（alpha 25%），结果白底白字。
+- 改动：改为按**最终底色的亮度**选字色（`0.299R+0.587G+0.114B < 0.5` 才算深色表面），并把菜单最小不透明度从 25% 提到 **82%**（25% 时菜单几乎没有底，壁纸一花就糊）。
+- 实测：右键 Dock 菜单白底深字，逐项清晰。
+
+### 3. 网页壁纸
+- `VideoWallpaper.Load`：扩展名为 `.html/.htm` 时不再拼 `<video>`，直接 `Navigate("https://vw.local/<文件名>")`（同目录 css/js/图片按相对路径走同一个虚拟主机），并在 `NavigationCompleted` 回调里回报「网页壁纸已启用／加载失败」。
+- `WallpaperSettingsUi`：动态壁纸区新增「选择网页壁纸…」按钮（过滤 `*.html;*.htm`），与视频共用 `Wallpaper.VideoPath/VideoEnabled`，无需改配置结构。
+- 实测：造了一张 `D:\Tentern\Downlaod\walls\webtest.html`（渐变 + hue-rotate 动画 + `postMessage('ready')`），启动日志
+  `VIDEOWALL loading(web): https://vw.local/webtest.html` → `VIDEOWALL web loaded ok=True`，桌面确实显示该页面并持续动画；测完已把 `VideoEnabled` 复位为 false。
+- 仍与 Wallpaper Engine 互斥（`VIDEOWALL blocked by Wallpaper Engine`）；WE 的 web 壁纸依赖 WE 注入的 `wallpaperPropertyListener` 等 API，只能跑通用网页，不能直接跑 WE 场景。
