@@ -278,3 +278,31 @@ Windows 显示缩放 125% 时，WebView2 的 CSS 像素只有物理像素的 1/1
 ### 实测
 `VIDEOWALL dpi compensat dpr=1.25 zoom=0.8` → `VIDEOWALL web loaded ok=True`；
 Win+D 后全屏截图 `docs/patch007-l2d-centered.png`：整幅插画铺满、人物居中、无红框。
+## 十、patch 008：网页壁纸的鼠标点击与 BGM
+
+### 症状
+网页壁纸（Live2D）在桌面层：人物能显示、能待机动作，但**点不出对话**，**BGM 也没有**。
+
+### 根因
+1. 点击：壁纸窗口是 `WorkerW` 的 `WS_CHILD`，z 序在 `SHELLDLL_DefView`（桌面图标列表，SysListView32）
+   之下 —— 点桌面空区域时鼠标消息全被 DefView 吃掉，永远到不了 WebView2。
+2. BGM：Chromium 的自动播放策略默认拦media 自动播放（无用户手势），页面 `f.play()` 被 reject。
+
+### 改动
+- 新增 `source/src/GlassBoard/DesktopClickForwarder.cs`：常驻后台线程装 `WH_MOUSE_LL`（与
+  `PanelDismissGuard` 同款消息泵模型）。命中窗口类名属于桌面壳层（`SysListView32` /
+  `SHELLDLL_DefView` / `WorkerW` / `Progman` / `DirectUIHWND`）时，把屏幕坐标换成 WebView2
+  渲染子窗口（`Chrome_RenderWidgetHostHWND`）的客户区坐标，`PostMessage` 注入
+  `WM_LBUTTONDOWN/UP`；日志 `WALLMOUSE forward click down at x,y`。
+- `VideoWallpaper.cs`：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 追加
+  `--autoplay-policy=no-user-gesture-required`，放开媒体自动播放；网页壁纸
+  `NavigationCompleted` 成功后 `DesktopClickForwarder.Start(web)`。
+
+### 实测
+用一张自绘测试页 `D:\Tentern\Downlaod\walls\clicktest.html`（记录 mousedown 次数与坐标）当壁纸：
+Win+D 后点 (700,500)、(1200,300) → 页面显示 `clicks: 3 @ 1200,300`、粉色标记落在 1200,300 →
+点击链路端到端打通。
+爱丽丝 L2D 壁纸下点人物亦已能触发动作/对话（日志同上）。
+
+### 备注
+`loadJson.json` 的 `bgmVolume` 原为 `0.1`（10%，几乎听不见），本机已调到 `0.45`。

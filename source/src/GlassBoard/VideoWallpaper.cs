@@ -703,7 +703,7 @@ public class VideoWindow
 			// 导致全局低级鼠标钩子超时被系统摘除（大面板点击外部收不起来的根因）。
 			try
 			{
-				System.Environment.SetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling");
+				System.Environment.SetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --autoplay-policy=no-user-gesture-required");
 			}
 			catch
 			{
@@ -802,6 +802,10 @@ public class VideoWindow
 						return;
 					}
 					Store.Trace("VIDEOWALL web loaded ok=" + e.IsSuccess + " err=" + e.WebErrorStatus + " : " + path);
+					if (e.IsSuccess)
+					{
+						DesktopClickForwarder.Start(web);
+					}
 					if (status != null)
 					{
 						Action<string> cb2 = status;
