@@ -551,6 +551,29 @@ public static class VideoWallpaper
 // WMP COM 内核却正常；WebView2 走独立渲染进程，绕开 WPF 媒体管线。
 public class VideoWindow
 {
+		// 让网页壁纸的 CSS 像素 = 物理像素（抵消 Windows 显示缩放导致的整体放大）
+		private static async void CompensateDpi(Microsoft.Web.WebView2.WinForms.WebView2 view)
+		{
+			try
+			{
+				string raw = await view.CoreWebView2.ExecuteScriptAsync("window.devicePixelRatio || 1");
+				double dpr;
+				if (!double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out dpr) || dpr <= 0.0)
+				{
+					return;
+				}
+				if (dpr > 1.01)
+				{
+					view.ZoomFactor = 1.0 / dpr;
+					Store.Trace("VIDEOWALL dpi compensat dpr=" + dpr + " zoom=" + view.ZoomFactor.ToString("0.###"));
+				}
+			}
+			catch (Exception ex)
+			{
+				Store.LogError("VideoWallpaper.CompensateDpi", ex);
+			}
+		}
+
 	private HwndSource source;
 
 	private Microsoft.Web.WebView2.WinForms.WebView2 web;
@@ -787,6 +810,10 @@ public class VideoWindow
 				};
 				string pageUrl = "https://vw.local/" + Uri.EscapeDataString(file);
 				Store.Trace("VIDEOWALL loading(web): " + pageUrl);
+				// 网页壁纸按「物理像素」呈现：Windows 缩放 125%/150% 时 WebView2 的 CSS 像素
+				// 比物理像素小，页面里的画布（以及 1920×1080 设计的排版）会被整体放大裁切。
+				// 用 ZoomFactor = 1/dpr 把 CSS 像素还原成物理像素，网页壁纸才是「完整铺满」而不是放大。
+				CompensateDpi(web);
 				web.CoreWebView2.Navigate(pageUrl);
 			}
 			else

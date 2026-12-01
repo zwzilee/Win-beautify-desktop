@@ -246,3 +246,35 @@ START phase=services-done ms=4469
 - 构建 0 错误，exe 1,805,824 B，`DOCK noBoard=True icons=dark` → `VIDEOWALL playback state: playing`。
 - 桌面截图 `%TEMP%\gb_dock_scrim.png`（1001×140 裁切）：回收站/电源/齿轮/布局/机柜/显示器/手柄/文件夹在 4K 视频帧上轮廓可辨，暗角只在图标周围一小块，没有整条板的观感。
 - Steam + Wallpaper Engine 已卸载，壁纸来自 `D:\Tentern\Downlaod\walls\`（尤诺 522.3 MB / 亚托莉 141.5 MB / 爱丽丝 L2D 70.5 MB），与 Steam 解耦。
+
+## 九、patch 007：网页壁纸按物理像素呈现（L2D 壁纸「被放大」的根因）
+
+### 症状
+Wallpaper Engine 的网页型壁纸（例：碧蓝档案 爱丽丝 L2D，`3656573240`）在 GlassBoard 里整体被放大：
+人物头部顶满屏幕、画面被裁掉，`loadJson.json` 里的 `scale` 无论怎么调都只是「放大多少」，
+调不出作者在 WE 里那种「完整铺满 + 人物居中」的构图。
+
+### 根因
+Windows 显示缩放 125% 时，WebView2 的 CSS 像素只有物理像素的 1/1.25：
+1920×1080 的屏幕拿到的是 1536×864 的 `window.innerWidth/innerHeight`。
+而网页壁纸（Live2D/Spine、以及绝大多数 WE 网页壁纸）是按 1920×1080 的 CSS 空间设计的，
+于是整张画布被等比放大 1.25×，构图自然溢出。
+
+### 改动（`source/src/GlassBoard/VideoWallpaper.cs`）
+- 网页分支导航前调用新增的 `CompensateDpi(WebView2 view)`：读 `window.devicePixelRatio`，
+  `dpr > 1.01` 时设 `view.ZoomFactor = 1.0 / dpr`，让 CSS 像素 = 物理像素（125% → zoom 0.8），
+  并记 `VIDEOWALL dpi compensat dpr=1.25 zoom=0.8`。网页从此按 1920×1080 排版。
+
+### 顺带发现的第二个坑
+`loadJson.json` 的 `startScene: true` 会播一段开场运镜，截图/观察时构图随机变化，
+看起来像「调什么参数都偏」。壁纸长期挂桌面时应关掉：
+`"startScene": false`、`"showTouch": false`（关掉触摸热区红框）、`"panelDisplay": false`。
+
+### 本机落地值（`D:\Tentern\Downlaod\walls\3656573240_爱丽丝L2D\loadJson.json`）
+- `"x": 840`（CSS 960 为屏幕中心，作者值 1282 是偏右构图，改 840 后人物居中）
+- `"y": 1433`、`"scale": 0.75`（作者原值，配合 DPI 补偿后正好完整铺满 1920×1080）
+- `"startScene": false`、`"showTouch": false`、`"panelDisplay": false`
+
+### 实测
+`VIDEOWALL dpi compensat dpr=1.25 zoom=0.8` → `VIDEOWALL web loaded ok=True`；
+Win+D 后全屏截图 `docs/patch007-l2d-centered.png`：整幅插画铺满、人物居中、无红框。
