@@ -494,3 +494,20 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 - 修复前：`DOCK build … items=7`，UIA children=6，宽 446。
 - 修复后：`items=11`（10 按钮 + 分隔条），UIA children=10，宽 702；截图 `docs/patch015-dock-all.png` 确认 QQ / 微信 / Edge / Folia / WPS / 小幻影视 / 文件夹全部显示，无灰块、无豆腐块。
 - exe 1,819,648 B。
+## 十七、patch 016：Dock 尾部「运行列表」按钮（替换任务栏）
+
+### 需求
+用户截图标注：文件夹之后要有分隔线，再接一个按钮，点击显示当前正在运行的应用（任务栏替代品）。
+
+### 改动（`source/src/GlassBoard/DockWindow.cs`）
+- `ArrangeDockItems()`：新增 `private static bool IsTailKey(string key)`，`folder` 与 `running` 两项固定排在 Dock 最右（顺序：文件夹 → 分隔线 → 运行列表），不再参与 `ItemOrder` 顺序；`layoutKeys` 循环里跳过这两项，`stray` 也排除，避免同一 Button 被 `Items.Children.Add` 两次（第一次试装就崩在 `System.ArgumentException: 指定的 Visual 已经是另一个 Visual 的子级`）。
+- 分隔线：原先只在 `glassboard://dock/apps` 之后插入，现在 `apps` 与 `folder` 之后都插（`Dock.ShowSeparator` 控制）。
+- 运行列表按钮本身复用 `dock.ShowRunningList`（本机 `layout.json` 已置 true），点击走 `AddSystemButton` 的 action → `OpenRunningList()` 弹图标网格，左键切窗口、右键任务栏式菜单。
+- **弹层可见性修复**：Dock 沉在桌面层（owner=Progman），它的 `Popup` 会跟着沉到壁纸后面，点开完全看不见（日志有 `RUNNINGLIST popup at …` 但屏幕上没有）。新增 `RaisePopupTopmost(Popup)`：在 `popup.Opened` 回调里取 `PresentationSource.FromVisual(popup.Child) as HwndSource`，`SetWindowLongPtr(handle, -8, IntPtr.Zero)` 清 owner + `SetWindowPos(handle, HWND_TOPMOST, …, 0x0013)` 置顶。
+  - 坑一：必须放在 `Opened` 的回调里（HWND 创建之后），紧跟 `popup.IsOpen = true` 同步调用时 `FromVisual` 拿到的还是 Dock 自己的 HwndSource。
+  - 坑二：`DockWindow` 里已有 `SetWindowPos` 的 `[DllImport]`（L5758），再加一份会 `CS0111`。
+
+### 实测
+- Dock 12 个子元素（10 应用/系统按钮 + 分隔线 + 文件夹 + 运行列表），顺序：应用面板 / 回收站 / 控制中心 ‖ QQ / 微信 / Edge / Folia / 小幻影视 / WPS / 文件夹 ‖ 运行列表。
+- 点运行列表：`RUNNINGLIST click open=null` → `RUNNINGLIST popup at 802,604 size=272x96`，截图 `docs/patch016-running-popup.png` 确认弹出 10 个运行程序图标（2 行网格）且浮在壁纸之上。
+- 截图 `docs/patch016-dock-running.png`（Dock 尾部顺序与分隔线）。

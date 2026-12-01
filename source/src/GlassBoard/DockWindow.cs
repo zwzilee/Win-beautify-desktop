@@ -3791,6 +3791,35 @@ public class DockWindow : GlassWindow
 	[System.Runtime.InteropServices.DllImport("user32.dll")]
 	private static extern bool GetMonitorInfo(IntPtr hMonitor, ref DockMONITORINFO lpmi);
 
+	// 弹层窗口脱离 Dock 的桌面层：清 owner + 置顶，让它像任务栏菜单一样浮在所有窗口之上。
+	[DllImport("user32.dll")]
+	private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+
+	[DllImport("user32.dll")]
+	private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+	internal static void RaisePopupTopmost(System.Windows.Controls.Primitives.Popup popup)
+	{
+		try
+		{
+			if (popup == null || popup.Child == null)
+			{
+				return;
+			}
+			System.Windows.Interop.HwndSource hwndSource = System.Windows.PresentationSource.FromVisual(popup.Child) as System.Windows.Interop.HwndSource;
+			if (hwndSource == null)
+			{
+				return;
+			}
+			IntPtr handle = hwndSource.Handle;
+			SetWindowLongPtr(handle, -8, IntPtr.Zero);
+			SetWindowPos(handle, new IntPtr(-1), 0, 0, 0, 0, 0x0013u);
+		}
+		catch (Exception ex)
+		{
+			Store.LogError("DockWindow.RaisePopupTopmost", ex);
+		}
+	}
+
 	private System.Windows.Controls.Primitives.Popup OpenRunningList(System.Windows.Controls.Button owner)
 	{
 		System.Windows.Controls.Primitives.Popup created = null;
@@ -3979,6 +4008,7 @@ public class DockWindow : GlassWindow
 				try
 				{
 					PositionRunningList(popup, shell, owner, shell.ActualWidth, shell.ActualHeight);
+					RaisePopupTopmost(popup);
 				}
 				catch (Exception ex)
 				{
@@ -3992,6 +4022,9 @@ public class DockWindow : GlassWindow
 		shell.Measure(new System.Windows.Size(460.0, 380.0));
 		PositionRunningList(popup, shell, owner, shell.DesiredSize.Width, shell.DesiredSize.Height);
 		popup.IsOpen = true;
+		// Dock 沉在桌面层（owner=Progman），它的弹层会跟着沉到壁纸后面 → 运行列表必须自己抬到置顶层，
+		// 否则点开后在正常窗口下面完全看不见（表现为"点了没反应"）。
+		RaisePopupTopmost(popup);
 		// 点击浮层外任意位置（含 Dock 本体）收起：StaysOpen=false 只对失焦可靠，
 		// 点 Dock 本身等场景会漏收，这里统一走全局鼠标钩子。
 		PanelDismissGuard.TrackPopup(popup, close);
@@ -4172,6 +4205,12 @@ public class DockWindow : GlassWindow
 		return System.IO.File.Exists(path) || System.IO.Directory.Exists(path) || path.StartsWith("glassboard://", StringComparison.OrdinalIgnoreCase);
 	}
 
+	// 固定排在最右的两项（顺序：文件夹 → 分隔线 → 运行列表），不参与 ItemOrder 顺序计算
+	private static bool IsTailKey(string key)
+	{
+		return string.Equals(key, "glassboard://dock/folder", StringComparison.OrdinalIgnoreCase) || string.Equals(key, "glassboard://dock/running", StringComparison.OrdinalIgnoreCase);
+	}
+
 	private void ArrangeDockItems()
 	{
 		List<System.Windows.Controls.Button> list = Items.Children.OfType<System.Windows.Controls.Button>().ToList();
@@ -4179,6 +4218,10 @@ public class DockWindow : GlassWindow
 		List<System.Windows.Controls.Button> list2 = new List<System.Windows.Controls.Button>();
 		foreach (string key in layoutKeys)
 		{
+			if (IsTailKey(key))
+			{
+				continue;
+			}
 			System.Windows.Controls.Button button = list.FirstOrDefault((System.Windows.Controls.Button x) => string.Equals(ItemKey(x), key, StringComparison.OrdinalIgnoreCase));
 			if (button != null)
 			{
@@ -4187,10 +4230,14 @@ public class DockWindow : GlassWindow
 		}
 		List<System.Windows.Controls.Button> collection = list.Where((System.Windows.Controls.Button b) => ItemKey(b) == null).ToList();
 		// 拖入固定但还没写进 ItemOrder 的应用：既有 key 又不在 layoutKeys 里，必须补进来，否则被静默丢弃（表现为"拖进去的图标不显示"）
-		List<System.Windows.Controls.Button> stray = list.Where((System.Windows.Controls.Button b) => ItemKey(b) != null && !string.Equals(ItemKey(b), "glassboard://dock/folder", StringComparison.OrdinalIgnoreCase) && !list2.Contains(b)).ToList();
+		List<System.Windows.Controls.Button> stray = list.Where((System.Windows.Controls.Button b) => ItemKey(b) != null && !IsTailKey(ItemKey(b)) && !list2.Contains(b)).ToList();
 		collection.AddRange(stray);
 		// 文件夹聚合按钮固定排在 Dock 最右（用户语义：整合打开的文件夹窗口，跟随运行列表按钮之后）
-		List<System.Windows.Controls.Button> tail = list.Where((System.Windows.Controls.Button b) => string.Equals(ItemKey(b), "glassboard://dock/folder", StringComparison.OrdinalIgnoreCase)).ToList();
+		// 文件夹聚合与「正在运行的程序」固定排在 Dock 最右，顺序：文件夹 → 分隔线 → 运行列表（任务栏语义）
+		List<System.Windows.Controls.Button> tail = (from b in list
+			where string.Equals(ItemKey(b), "glassboard://dock/folder", StringComparison.OrdinalIgnoreCase) || string.Equals(ItemKey(b), "glassboard://dock/running", StringComparison.OrdinalIgnoreCase)
+			orderby (string.Equals(ItemKey(b), "glassboard://dock/folder", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+			select b).ToList();
 		int num = list2.FindLastIndex((System.Windows.Controls.Button b) => !DockLayoutRules.SystemItem(ItemKey(b)));
 		list2.InsertRange((num < 0) ? Math.Min(2, list2.Count) : (num + 1), collection);
 		list2.AddRange(tail);
@@ -4198,7 +4245,7 @@ public class DockWindow : GlassWindow
 		foreach (System.Windows.Controls.Button item in list2)
 		{
 			Items.Children.Add(item);
-			if (C.Prefs.Dock.ShowSeparator && ItemKey(item) == "glassboard://dock/apps")
+			if (C.Prefs.Dock.ShowSeparator && (ItemKey(item) == "glassboard://dock/apps" || ItemKey(item) == "glassboard://dock/folder"))
 			{
 				Items.Children.Add(new Border
 				{
