@@ -568,3 +568,10 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 - `PrintWindow` 抓控制中心窗口（384×430，`%TEMP%\gb_cc3.png`）：标题「控制中心」、Wi-Fi、输出设备等
   全部为深色字，压在 82% 白玻璃上清晰可读；`error.log` 无新增。
 - exe 1,820,672 B，已部署并 `--startup` 运行。
+## 二十二、v0.9.22.5-fix6 发布
+
+- tag `v0.9.22.5-fix6` → `b38266a`（patch 018）；release id 464506792：
+  https://github.com/zwzilee/Win-beautify-desktop/releases/tag/v0.9.22.5-fix6
+- 资产：`GlassBoard_v0.9.22.5_fix6.zip` 3,139,252 B / `27E266A4E0C13F8F06EC4FEDE5DD726E558BB1137EC5686687E92088B3886EB0`；
+  `GlassBoard_fix6.exe` 1,820,672 B / `60C1B89F6D2F74205E172144B2E0C93C00C3242788E846553D301E19770D1974`。
+- 脚本 `D:\Tentern\tmp\mk_release_fix6.ps1`、`D:\Tentern\tmp\pub_release_fix6.ps1`（**写 UTF-8 必须带 BOM**，否则 PS 5.1 读成 ANSI，`说明.txt` 变乱码路径直接报 PathNotFound）。
