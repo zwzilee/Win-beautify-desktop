@@ -534,3 +534,11 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 
 ### 实测
 - 重启后 `VIDEOWALL loading(web): https://vw.local/index.html` → `VIDEOWALL web loaded ok=True`，无弹窗，`error.log` 为空；exe 1,820,672 B。
+## 二十、v0.9.22.5-fix5 发布
+
+- tag `v0.9.22.5-fix5` → `12d2b5a`（patch 017）；release id 464482955：
+  https://github.com/zwzilee/Win-beautify-desktop/releases/tag/v0.9.22.5-fix5
+- 资产：`GlassBoard_v0.9.22.5_fix5.zip` 3,138,230 B / `64C9F79BCD5BC42CE5C3D6C15C2C7B8991298DD408281EFDC1A69612763E8607`；
+  `GlassBoard_fix5.exe` 1,820,672 B / `8050492937C032D3255DF13C6F5EE1AD8559CB8463CC0B814E211B53AB709081`；HEAD 均 200。
+- 脚本 `D:\Tentern\tmp\mk_release_fix5.ps1`、`D:\Tentern\tmp\pub_release_fix5.ps1`。
+- 装完实机重启验证：`VIDEOWALL web loaded ok=True`，`error.log` 不存在（无弹窗）。
