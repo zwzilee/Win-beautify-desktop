@@ -445,3 +445,12 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 - 还原：`bounds reassert w=1920 h=1080 visible=True` → `page audio restore n=2` → `wake … audio="SA19.1,SA0"`。
 - `PrintWindow` 抓壁纸层确认整幅 1920×1080 铺满、人物居中（`docs/patch013-wallpaper-full.png`）。
 - exe 1,817,600 B，已覆盖程序目录并 `--startup` 重启。
+## 十四、v0.9.22.5-fix3 发布
+
+- Release: `v0.9.22.5-fix3`（tag 指向 `0cf427c`）https://github.com/zwzilee/Win-beautify-desktop/releases/tag/v0.9.22.5-fix3
+- 资产：`GlassBoard_v0.9.22.5_fix3.zip` 3,132,146 B（35 文件，shipping 便携包，不含 source/dist/docs），
+  sha256 `18441CECBEDA4028E4CA9B94FDEDD0CAEE2C57106CB18A03550F803F5ED9D199`；
+  `GlassBoard_fix3.exe` 1,817,600 B，sha256 `14B3824683F76EB5A224D35F27AD3EDB6B9EF04AEEBF38CAE3F4D26D9EBE5647`。
+- 两个资产 HEAD 请求均 200，可下载。
+- 打包要点：zip 里 `DefaultConfig.json.done` 还原成 `DefaultConfig.json`（新装用户走推荐配置引导）；
+  排除 `*.pdb`、`source/`、`dist/`、`docs/`、`_backup/`；打包前 exe 若在运行需从 `dist\` 复制一份再上传。
