@@ -17,6 +17,10 @@ public static class FullscreenWatch
 	[DllImport("shell32.dll")]
 	private static extern int SHQueryUserNotificationState(out int state);
 
+	// shell 在启动期/锁屏切换时也会短暂报 BUSY（2），一次命中就静音会让壁纸「一开机就没声」。
+	// 要求连续两次（约 3 秒）才算数；D3D 独占全屏（3）是明确信号，立刻生效。
+	private static int busyStreak;
+
 	public static bool Active(out string reason)
 	{
 		try
@@ -25,15 +29,23 @@ public static class FullscreenWatch
 			{
 				if (state == QUNS_RUNNING_D3D_FULL_SCREEN)
 				{
+					busyStreak = 0;
 					reason = "d3d-fullscreen";
 					return true;
 				}
 				if (state == QUNS_BUSY || state == QUNS_PRESENTATION_MODE)
 				{
-					reason = "shell-busy:" + state;
-					return true;
+					busyStreak++;
+					if (busyStreak >= 2)
+					{
+						reason = "shell-busy:" + state;
+						return true;
+					}
+					reason = "none";
+					return false;
 				}
 			}
+			busyStreak = 0;
 		}
 		catch (Exception ex)
 		{

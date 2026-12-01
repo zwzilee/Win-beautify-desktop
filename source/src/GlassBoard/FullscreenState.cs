@@ -48,6 +48,22 @@ public static class FullscreenState
 	[DllImport("user32.dll")]
 	private static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);
 
+	[DllImport("user32.dll")]
+	private static extern int GetWindowLong(IntPtr window, int index);
+
+	// 普通「最大化」的窗口同样会铺满显示器（任务栏自动隐藏时尤其明显），
+	// 它带 WS_THICKFRAME（可拖动改变大小）——真全屏（游戏/浏览器 F11）是 WS_POPUP 无边框。
+	// 只按矩形判定会把最大化窗口误算成全屏，壁纸就一直静音不回来。
+	private static bool LooksFullscreenByStyle(IntPtr window)
+	{
+		int style = GetWindowLong(window, -16);
+		if ((style & 0x00040000) != 0)
+		{
+			return false;
+		}
+		return true;
+	}
+
 	public static bool Active()
 	{
 		IntPtr foregroundWindow = GetForegroundWindow();
@@ -76,7 +92,7 @@ public static class FullscreenState
 		}
 		if (rect.Left <= info.Monitor.Left && rect.Top <= info.Monitor.Top && rect.Right >= info.Monitor.Right)
 		{
-			return rect.Bottom >= info.Monitor.Bottom;
+			return rect.Bottom >= info.Monitor.Bottom && LooksFullscreenByStyle(foregroundWindow);
 		}
 		return false;
 	}

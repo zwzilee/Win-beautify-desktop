@@ -366,3 +366,39 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 1. 哨兵注入（`%TEMP%\gb_force_fullscreen`，临时 TESTHOOK，已删）：`fullscreen=1 reason=none` → `applied=mute` → `suspend ok=True`；
    删哨兵 6 秒后 `fullscreen=0` → `applied=unmute`，`PrintWindow` 抓壁纸层画面完整恢复（`%TEMP%\gb_after_resume.png`）。
 2. 最终构建 0 错误，exe 1,812,992 B，已覆盖程序目录并 `--startup` 重启；`services-done ms=5781`，无新增失败记录。
+## 十一、patch 011：退出全屏/取消最大化后壁纸没声音
+
+### 症状
+全屏游戏或全屏视频结束后（也包括把窗口从最大化还原那一刻），壁纸 BGM 不再响；
+重启程序才恢复。
+
+### 两个根因（都是误判/竞态，不是音量没写回）
+1. **最大化窗口被当成全屏**：`FullscreenState.Active()` 只比对窗口矩形是否盖满显示器。
+   任务栏自动隐藏时，普通「最大化」的窗口同样盖满，于是 gate 一直 `fullscreen=1`，
+   壁纸被无限期静音——用户看到的就是「退出最大化声音没回来」。
+2. **挂起/恢复竞态**：`TrySuspendAsync()` 是异步的，patch 010 在取消静音时立刻 `Resume()`；
+   若 Resume 早于挂起落地，渲染进程最终停在挂起态，之后再也不自己恢复。
+   另外 shell 在启动期会短暂报 `QUNS_BUSY(2)`，一次命中就静音会让壁纸「一开机就没声」。
+
+### 改动
+- `source/src/GlassBoard/FullscreenState.cs`：新增 `LooksFullscreenByStyle(window)` ——
+  读 `GWL_STYLE`，带 `WS_THICKFRAME(0x00040000)` 的窗口（可调整大小的普通最大化窗口）不算全屏；
+  真全屏（游戏独占 / 浏览器 F11）是无边框 `WS_POPUP`，照旧命中。
+- `source/src/GlassBoard/FullscreenWatch.cs`：`QUNS_BUSY(2)` / `QUNS_PRESENTATION_MODE(4)`
+  要求**连续两次**（约 3 秒）才判定，`QUNS_RUNNING_D3D_FULL_SCREEN(3)` 仍立刻生效。
+- `source/src/GlassBoard/VideoWallpaper.cs`：
+  - 新增 `suspendTask` 字段保存挂起任务；取消静音时若挂起还没完成，`ContinueWith` 等它落地再唤醒。
+  - 新增 `gateEpoch`：每次静音自增，迟到的唤醒发现自己过期就放弃，避免把刚静音的页面又叫响。
+  - 新增 `ResumeAndWake(stage)`：Resume（仅 `IsSuspended`）→ 还原可见 → 解除 `IsMuted` → `ApplyVolume()` → `WakeAudio()`。
+  - 新增 `WakeAudio(stage)`：注入脚本派发 `focus` / `visibilitychange`，再对页面里所有
+    `audio`/`video` 置 `muted=false`、写回音量、对 paused 的调用 `play()`，并把结果
+    （`S`=playing / `P`=paused / `E`=异常 + 播放进度）打到 `VIDEOWALL wake stage=… audio=…`。
+  - 新增 `EnsureAudioWatch()` 看门狗（1.2 秒）：不该静音却仍 `IsSuspended` 或不可见时补一次 `ResumeAndWake`；
+    `Close()` 里停表。
+
+### 实测（Win11 26200，Live2D 网页壁纸）
+1. 启动不再误静音：`13:47:13` 整条启动链路无 `gate=mute`。
+2. 真全屏：Edge `--start-fullscreen` → `13:47:55 gate fullscreen=1 reason=shell-busy:2` → `applied=mute` → `suspend ok=True`。
+3. 关闭全屏窗口：`13:47:59 fullscreen=0` → `applied=unmute` → `wake stage=direct audio="SA40,SA0"`
+   （两个音频元素都在 playing，进度 40 秒），随后 6 秒内无再次静音。
+4. 最终构建 0 错误，exe 1,820,416 B，已覆盖程序目录并 `--startup` 重启。

@@ -641,6 +641,16 @@ public class VideoWindow
 
 	private object gateAppliedTo;
 
+	// 挂起是异步的：TrySuspendAsync 还没完成就 Resume，两者会互相覆盖，
+	// 结果是渲染进程最终停在挂起态、退出全屏后一直没声。用 suspendTask 串起来等它落地再唤醒。
+	private System.Threading.Tasks.Task<bool> suspendTask;
+
+	// 门状态代号：进入静音就自增，迟到的异步唤醒发现自己代号过期就放弃，避免把刚静音的页面又叫响。
+	private int gateEpoch;
+
+	// 退出全屏后的自愈看门狗：只要「不该静音」却仍处于挂起/不可见，就再补一次 Resume + 唤醒音频。
+	private System.Windows.Threading.DispatcherTimer audioWatch;
+
 	public bool IsDisposed
 	{
 		get
@@ -935,6 +945,17 @@ public class VideoWindow
 		stopped = true;
 		try
 		{
+			if (audioWatch != null)
+			{
+				audioWatch.Stop();
+				audioWatch = null;
+			}
+		}
+		catch
+		{
+		}
+		try
+		{
 			if (web != null)
 			{
 				web.Dispose();
@@ -990,6 +1011,7 @@ public class VideoWindow
 			}
 			if (gated)
 			{
+				gateEpoch++;
 				try
 				{
 					if (web.CoreWebView2 != null)
@@ -1012,8 +1034,9 @@ public class VideoWindow
 				{
 					if (web.CoreWebView2 != null)
 					{
-						System.Threading.Tasks.Task<bool> suspend = web.CoreWebView2.TrySuspendAsync();
-						suspend.ContinueWith(delegate(System.Threading.Tasks.Task<bool> t)
+						suspendTask = web.CoreWebView2.TrySuspendAsync();
+						System.Threading.Tasks.Task<bool> watching = suspendTask;
+						watching.ContinueWith(delegate(System.Threading.Tasks.Task<bool> t)
 						{
 							Store.Trace("VIDEOWALL suspend ok=" + (t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion ? t.Result.ToString() : "failed:" + t.Exception?.GetType().Name));
 						});
@@ -1026,30 +1049,155 @@ public class VideoWindow
 			}
 			else
 			{
-				try
+				int epoch = ++gateEpoch;
+				// 先等挂起真正落地再唤醒，避免 Resume 抢先、挂起随后生效把声音永久掐死
+				System.Threading.Tasks.Task<bool> pending = suspendTask;
+				if (pending != null && !pending.IsCompleted)
 				{
-					if (web.CoreWebView2 != null && web.CoreWebView2.IsSuspended)
+					pending.ContinueWith(delegate
 					{
-						web.CoreWebView2.Resume();
-					}
+						try
+						{
+							web.BeginInvoke(new Action(delegate
+							{
+								if (epoch == gateEpoch)
+								{
+									ResumeAndWake("after-suspend");
+								}
+							}));
+						}
+						catch
+						{
+						}
+					});
 				}
-				catch (Exception resumeEx)
+				else
 				{
-					Store.Trace("VIDEOWALL resume failed: " + resumeEx.GetType().Name);
+					ResumeAndWake("direct");
 				}
-				try
-				{
-					web.Visible = true;
-				}
-				catch
-				{
-				}
-				ApplyVolume();
 			}
 		}
 		catch (Exception ex)
 		{
 			Store.Trace("VIDEOWALL gate error: " + ex.GetType().Name);
+		}
+	}
+
+	// 取消静音：等挂起落地后由这条路径统一唤醒——Resume → 还原可见 → 解除 IsMuted →
+	// 再让页面里的 audio/video 重新 play()，最后探头确认真的在响（paused/currentTime 走没走）。
+	private void ResumeAndWake(string stage)
+	{
+		try
+		{
+			if (web == null || stopped || web.CoreWebView2 == null)
+			{
+				return;
+			}
+			try
+			{
+				if (web.CoreWebView2.IsSuspended)
+				{
+					web.CoreWebView2.Resume();
+				}
+			}
+			catch (Exception resumeEx)
+			{
+				Store.Trace("VIDEOWALL resume failed: " + resumeEx.GetType().Name);
+			}
+			try
+			{
+				web.Visible = true;
+			}
+			catch
+			{
+			}
+			try
+			{
+				web.CoreWebView2.IsMuted = muted;
+			}
+			catch
+			{
+			}
+			ApplyVolume();
+			WakeAudio(stage);
+			EnsureAudioWatch();
+		}
+		catch (Exception ex)
+		{
+			Store.Trace("VIDEOWALL resume stage=" + stage + " error: " + ex.GetType().Name);
+		}
+	}
+
+	private void WakeAudio(string stage)
+	{
+		try
+		{
+			if (web == null || web.CoreWebView2 == null || stopped)
+			{
+				return;
+			}
+			string js = "(function(){try{window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));}catch(e0){}var r=[];for(var i=0;i<document.querySelectorAll('audio,video').length;i++){var a=document.querySelectorAll('audio,video')[i];try{a.muted=false;a.volume=" + volume.ToString(System.Globalization.CultureInfo.InvariantCulture) + ";if(a.paused){var p=a.play();if(p&&p.catch){p.catch(function(){})}}r.push((a.paused?'P':'S')+a.tagName[0]+Math.round(a.currentTime*10)/10);}catch(e){r.push('E');}}return r.length?r.join(','):'none';})()";
+			System.Threading.Tasks.Task<string> probe = web.CoreWebView2.ExecuteScriptAsync(js);
+			probe.ContinueWith(delegate(System.Threading.Tasks.Task<string> t)
+			{
+				Store.Trace("VIDEOWALL wake stage=" + stage + " audio=" + ((t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion) ? t.Result : "failed"));
+			});
+		}
+		catch (Exception ex)
+		{
+			Store.Trace("VIDEOWALL wake failed: " + ex.GetType().Name);
+		}
+	}
+
+	// 看门狗：只要当前不该静音，却仍处于挂起或不可见状态，就补一次唤醒。
+	// 覆盖「挂起/恢复竞态」「resume 后页面自己又停住」两种真实情况。
+	private void EnsureAudioWatch()
+	{
+		try
+		{
+			if (audioWatch != null || web == null || stopped)
+			{
+				return;
+			}
+			audioWatch = new System.Windows.Threading.DispatcherTimer();
+			audioWatch.Interval = TimeSpan.FromMilliseconds(1200.0);
+			audioWatch.Tick += delegate
+			{
+				try
+				{
+					if (stopped || web == null || web.CoreWebView2 == null)
+					{
+						if (audioWatch != null)
+						{
+							audioWatch.Stop();
+						}
+						return;
+					}
+					if (audioGated)
+					{
+						return;
+					}
+					if (web.CoreWebView2.IsSuspended)
+					{
+						Store.Trace("VIDEOWALL watchdog resume (was suspended)");
+						ResumeAndWake("watchdog");
+					}
+					else if (!web.Visible)
+					{
+						Store.Trace("VIDEOWALL watchdog show");
+						ResumeAndWake("watchdog-visible");
+					}
+				}
+				catch (Exception tickEx)
+				{
+					Store.Trace("VIDEOWALL watchdog error: " + tickEx.GetType().Name);
+				}
+			};
+			audioWatch.Start();
+		}
+		catch (Exception ex)
+		{
+			Store.Trace("VIDEOWALL watchdog start failed: " + ex.GetType().Name);
 		}
 	}
 
