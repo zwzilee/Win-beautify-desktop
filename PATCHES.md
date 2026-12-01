@@ -517,3 +517,20 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 - 资产：`GlassBoard_v0.9.22.5_fix4.zip` 3,136,947 B / `C8116054228E6EEDA5D72B07FF81439AB362935E3C8AB916AFF8B98FB4EBA58A`；`GlassBoard_fix4.exe` 1,820,160 B / `A8CA8AFDA314D5765AD13A6DB7AF53350485AE0BEA1E1ACD36F54EA990BF560C`。
 - 打包脚本 `D:\Tentern\tmp\mk_release_fix4.ps1`、发布脚本 `D:\Tentern\tmp\pub_release_fix4.ps1`。
 - 坑：写 here-string 的 `.ps1` 必须用 **CRLF** 且 `'@` 顶格，否则 PowerShell 5.1 报「字符串缺少终止符」。
+## 十九、patch 017：修「未将对象引用设置到对象的实例」弹窗（壁纸启动失败时）
+
+### 症状
+开机后弹出 `GlassBoard-Source / 操作失败，详情已记录在配置文件夹 error.log。未将对象引用设置到对象的实例。`
+`error.log`：`System.NullReferenceException` at `GlassBoard.VideoWindow.<>c__DisplayClass19_0.<DispatcherSafe>b__0()`。
+
+### 根因（两处）
+1. `VideoWallpaper.cs` 的 `Load(path, volume, muted, wall, status)` 里 `DispatcherSafe(status, …)` 三个调用点（L735 未找到桌面壁纸层、L783/L797 WebView2 初始化超时）**没有判 `status != null`**；而启动路径 `Controller.cs:302 VideoWallpaper.Start(path, volume, muted)` 不传状态回调 → `cb` 为 null，Dispatcher 回调里 `cb(msg)` 抛 NRE，被全局异常处理器弹窗。
+2. 触发条件：`session.log` 里 `VIDEOWALL watchdog rebuild` → `VIDEOWALL no desktop host window`（Explorer 重启/桌面刷新时 Progman 与 WorkerW 短暂消失），一次找不到就 `Stop()`，壁纸直接被关掉，用户看到「动态壁纸自己没了」。
+
+### 改动（`source/src/GlassBoard/VideoWallpaper.cs`）
+- `DispatcherSafe(Action<string> cb, string msg)` 开头加 `if (cb == null) return;`，并在三处调用点补 `if (status != null)`。
+- 桌面宿主窗口改为**重试**：`for (int hostTry = 0; parent == IntPtr.Zero && hostTry < 8; hostTry++)`，每次 `Task.Delay(600)` 后重新 `FindWallWorkerW()`（现改为 `internal`，供 `VideoWindow` 调用）→ 再退 `FindWindow("Progman")`；成功且非首轮记 `VIDEOWALL host window retry ok n=…`。
+- 另：`D:\Tentern\tools` 被清空（连 dotnet SDK 一起没了），重新用 `dotnet-install.ps1 -Channel 10.0 -InstallDir D:\Tentern\tools\dotnet10` 装回 SDK 10.0.404 才能继续构建。
+
+### 实测
+- 重启后 `VIDEOWALL loading(web): https://vw.local/index.html` → `VIDEOWALL web loaded ok=True`，无弹窗，`error.log` 为空；exe 1,820,672 B。

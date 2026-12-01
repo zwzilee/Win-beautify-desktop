@@ -390,7 +390,7 @@ public static class VideoWallpaper
 		watchdog.Start();
 	}
 
-	private static IntPtr FindWallWorkerW()
+	internal static IntPtr FindWallWorkerW()
 	{
 		IntPtr progman = FindWindow("Progman", null);
 		if (progman != IntPtr.Zero)
@@ -724,15 +724,33 @@ public class VideoWindow
 			// 窗口会被缩到左上角且盖不满全屏。
 			Rect vs = new Rect(VideoWallpaper.GetSystemMetrics(76), VideoWallpaper.GetSystemMetrics(77), VideoWallpaper.GetSystemMetrics(78), VideoWallpaper.GetSystemMetrics(79));
 			IntPtr parent = wall;
-			if (parent == IntPtr.Zero)
+			// Explorer 重启/桌面刷新时 Progman 与 WorkerW 会短暂消失（日志里表现为
+			// watchdog rebuild → no desktop host window）。等一会儿重试，不要一次没找到就放弃：
+			// 否则壁纸会被 Stop 掉，用户看到的是「动态壁纸自己没了」。
+			for (int hostTry = 0; parent == IntPtr.Zero && hostTry < 8; hostTry++)
 			{
-				// Win10 精简/自定义 shell 无 WorkerW：直接挂 Progman（AttachToWorkerW 会排到图标层之下）。
-				parent = VideoWallpaper.FindWindow("Progman", null);
+				if (hostTry > 0)
+				{
+					await System.Threading.Tasks.Task.Delay(600);
+				}
+				parent = VideoWallpaper.FindWallWorkerW();
+				if (parent == IntPtr.Zero)
+				{
+					// Win10 精简/自定义 shell 无 WorkerW：直接挂 Progman（AttachToWorkerW 会排到图标层之下）。
+					parent = VideoWallpaper.FindWindow("Progman", null);
+				}
+				if (parent != IntPtr.Zero && hostTry > 0)
+				{
+					Store.Trace("VIDEOWALL host window retry ok n=" + hostTry);
+				}
 			}
 			if (parent == IntPtr.Zero)
 			{
 				Store.Trace("VIDEOWALL no desktop host window");
-				DispatcherSafe(status, "未找到桌面壁纸层（Progman/WorkerW 缺失），无法创建视频壁纸窗口。");
+				if (status != null)
+				{
+					DispatcherSafe(status, "未找到桌面壁纸层（Progman/WorkerW 缺失），无法创建视频壁纸窗口。");
+				}
 				VideoWallpaper.Stop();
 				return;
 			}
@@ -926,6 +944,12 @@ public class VideoWindow
 	{
 		try
 		{
+			// 启动时 VideoWallpaper.Start(...) 不传状态回调（status=null），若调用点漏判就
+			// 会在 Dispatcher 里对 null 委托求值 → NullReferenceException 弹「操作失败」窗。
+			if (cb == null)
+			{
+				return;
+			}
 			if (System.Windows.Application.Current != null)
 			{
 				System.Windows.Application.Current.Dispatcher.BeginInvoke(new Action(delegate { cb(msg); }));
