@@ -511,3 +511,9 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 - Dock 12 个子元素（10 应用/系统按钮 + 分隔线 + 文件夹 + 运行列表），顺序：应用面板 / 回收站 / 控制中心 ‖ QQ / 微信 / Edge / Folia / 小幻影视 / WPS / 文件夹 ‖ 运行列表。
 - 点运行列表：`RUNNINGLIST click open=null` → `RUNNINGLIST popup at 802,604 size=272x96`，截图 `docs/patch016-running-popup.png` 确认弹出 10 个运行程序图标（2 行网格）且浮在壁纸之上。
 - 截图 `docs/patch016-dock-running.png`（Dock 尾部顺序与分隔线）。
+## 十八、v0.9.22.5-fix4 发布
+
+- tag `v0.9.22.5-fix4` → `0b77f88`；release id 464454162。
+- 资产：`GlassBoard_v0.9.22.5_fix4.zip` 3,136,947 B / `C8116054228E6EEDA5D72B07FF81439AB362935E3C8AB916AFF8B98FB4EBA58A`；`GlassBoard_fix4.exe` 1,820,160 B / `A8CA8AFDA314D5765AD13A6DB7AF53350485AE0BEA1E1ACD36F54EA990BF560C`。
+- 打包脚本 `D:\Tentern\tmp\mk_release_fix4.ps1`、发布脚本 `D:\Tentern\tmp\pub_release_fix4.ps1`。
+- 坑：写 here-string 的 `.ps1` 必须用 **CRLF** 且 `'@` 顶格，否则 PowerShell 5.1 报「字符串缺少终止符」。
