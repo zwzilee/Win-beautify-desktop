@@ -474,3 +474,23 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 - 面板清空后重启 3 次仍为 0 个入口；运行中往桌面放一个 `.lnk`，7 秒内自动出现在面板（`layout.json` 的 `Apps` 从 0 → 1）。
 - Dock 现在从右往左：应用面板 / 此电脑 / 控制中心 / 回收站 / 文件夹（`PrintWindow` 抓图 `%TEMP%\gb_dock_v2.png`）。
 - 面板截图 `%TEMP%\gb_board_v2.png`：右上角「+ 批量添加 / 多选 / ⚙ / … / ×」与底部状态行都是深色字，白玻璃上清晰。
+
+## 十六、patch 015：Dock 拖入图标「显示不全」
+
+### 症状
+从桌面把几个快捷方式拖进 Dock 后，Dock 只显示其中一部分，还多出一个豆腐块 `□`；UIA 里 Dock 只有 6 个 Button，而 `layout.json` 的 `Apps` 里 `Pinned=true` 有 6 条。
+
+### 根因（两处叠加）
+1. `DockWindow.ArrangeDockItems()` 按 `LayoutKeys`（= `DockLayoutRules.Common(Prefs)`，由 `Prefs.Dock.ItemOrder` 派生）重排按钮，取不到 key 的按钮**直接丢弃**；而拖动固定只走 `DockPinRules.Apply()`，它写的是 `Prefs.DockOrder` + `Entry.Pinned`，**不写 `Dock.ItemOrder`** → 新拖进去的应用构建出来了却被静默扔掉。
+   证据：临时插桩 `DOCK build list=6 num2=6 num3=6 items=7`（6 个应用按钮建好了，Arrange 之后只剩 6 按钮 + 1 分隔条）。
+2. 那 4 条 `C:\Users\Public\Desktop\*.lnk`（Edge/QQ/微信/WPS 教育版）**已经是死链**，图标提取返回 null → 画成一团灰色光斑；`□` 是「更多」按钮在缺字体下的豆腐块。
+
+### 改动（`source/src/GlassBoard/`）
+- `DockWindow.cs` `ArrangeDockItems()`：`LayoutKeys` 之后把「有 key 但不在 layoutKeys 里、也不是 folder」的按钮补进 `collection`（`stray`），再统一插入到最后一个非系统按钮之后 → 拖动固定立即生效，不再被丢弃。
+- `DockWindow.cs` 新增 `private static bool IsLaunchable(Entry a)`（有 `LaunchTarget`，或文件/目录存在，或 `glassboard://` 系统键），`Refresh()` 里过滤死链并记 `DOCK skip missing n=… first=…` → 死链不再画灰块（条目仍留在 `Apps`，文件回来还会显示）。
+- 本机数据修正：`layout.json` 里 4 条死链重指向真实快捷方式（`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\...`）。
+
+### 实测
+- 修复前：`DOCK build … items=7`，UIA children=6，宽 446。
+- 修复后：`items=11`（10 按钮 + 分隔条），UIA children=10，宽 702；截图 `docs/patch015-dock-all.png` 确认 QQ / 微信 / Edge / Folia / WPS / 小幻影视 / 文件夹全部显示，无灰块、无豆腐块。
+- exe 1,819,648 B。

@@ -976,6 +976,13 @@ public class DockWindow : GlassWindow
 		double zoomS0 = Math.Min(2.0, 1.0 + (dock.Zoom - 1.0) * MotionLevel);
 		double hExtra0 = Math.Max(0.0, Math.Min(40.0, Math.Ceiling((zoomS0 - 1.0) * (dock.IconSize + 16.0) * 0.9)));
 		List<Entry> list = DockOrderRules.Ordered(C.Prefs);
+		// 死链（.lnk 被删/移动）不再画成灰块占位：直接从 Dock 过滤，面板与 Apps 记录保留
+		List<Entry> missing = list.Where((Entry a) => !IsLaunchable(a)).ToList();
+		if (missing.Count > 0)
+		{
+			Store.Trace("DOCK skip missing n=" + missing.Count + " first=" + missing[0].Path);
+		}
+		list = list.Where((Entry a) => IsLaunchable(a)).ToList();
 		int num = (taskWheel.Running ? taskGroups.Count : list.Count);
 		int num2 = dock.VisiblePinned(rect.Width - 20.0 - hExtra0, num);
 		int num3 = ((num > num2) ? Math.Max(0, num2 - 1) : num2);
@@ -4150,6 +4157,21 @@ public class DockWindow : GlassWindow
 		}
 	}
 
+	// 入口是否可启动：文件/文件夹存在，或条目自带启动目标（AppUserModelID / 协议 / CLSID 形式）
+	private static bool IsLaunchable(Entry a)
+	{
+		if (a == null || string.IsNullOrWhiteSpace(a.Path))
+		{
+			return false;
+		}
+		if (!string.IsNullOrWhiteSpace(a.LaunchTarget))
+		{
+			return true;
+		}
+		string path = a.Path;
+		return System.IO.File.Exists(path) || System.IO.Directory.Exists(path) || path.StartsWith("glassboard://", StringComparison.OrdinalIgnoreCase);
+	}
+
 	private void ArrangeDockItems()
 	{
 		List<System.Windows.Controls.Button> list = Items.Children.OfType<System.Windows.Controls.Button>().ToList();
@@ -4164,6 +4186,9 @@ public class DockWindow : GlassWindow
 			}
 		}
 		List<System.Windows.Controls.Button> collection = list.Where((System.Windows.Controls.Button b) => ItemKey(b) == null).ToList();
+		// 拖入固定但还没写进 ItemOrder 的应用：既有 key 又不在 layoutKeys 里，必须补进来，否则被静默丢弃（表现为"拖进去的图标不显示"）
+		List<System.Windows.Controls.Button> stray = list.Where((System.Windows.Controls.Button b) => ItemKey(b) != null && !string.Equals(ItemKey(b), "glassboard://dock/folder", StringComparison.OrdinalIgnoreCase) && !list2.Contains(b)).ToList();
+		collection.AddRange(stray);
 		// 文件夹聚合按钮固定排在 Dock 最右（用户语义：整合打开的文件夹窗口，跟随运行列表按钮之后）
 		List<System.Windows.Controls.Button> tail = list.Where((System.Windows.Controls.Button b) => string.Equals(ItemKey(b), "glassboard://dock/folder", StringComparison.OrdinalIgnoreCase)).ToList();
 		int num = list2.FindLastIndex((System.Windows.Controls.Button b) => !DockLayoutRules.SystemItem(ItemKey(b)));
