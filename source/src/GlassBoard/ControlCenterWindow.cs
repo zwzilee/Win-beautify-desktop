@@ -123,6 +123,9 @@ public class ControlCenterWindow : GlassWindow
 		Width = 384.0;
 		Height = 600.0;
 		ShowInTaskbar = false;
+		// 先把玻璃与字色定下来，再建控件：TextBlock 在创建时就抓走 TextBrush 的实例，
+		// 之后再改 DarkSurface 也不会回头刷新（用户报「控制中心有时候看不清楚」）。
+		ConfigureGlass(C.Prefs.Dock);
 		BuildUi();
 		refreshTimer = new DispatcherTimer
 		{
@@ -156,6 +159,16 @@ public class ControlCenterWindow : GlassWindow
 		return new SolidColorBrush(LightTheme ? System.Windows.Media.Color.FromArgb(36, 25, 28, 34) : System.Windows.Media.Color.FromArgb(40, byte.MaxValue, byte.MaxValue, byte.MaxValue));
 	}
 
+	// 控制中心用的是 Dock 材质：玻璃 tint 亮（例如 #FFFFFF）配深色主题时，TextBrush 会被
+	// DarkSurface 判成白字，压在 82% 的白玻璃上依然看不清（用户报「有时候看不清楚」）。
+	// 与右键菜单、应用启动台同一口径：按 tint 亮度决定字色，不看主题。
+	protected override void ConfigureGlass(DockOptions options, MaterialOptions material = null)
+	{
+		base.ConfigureGlass(options, material);
+		MaterialOptions mat = material ?? C.Prefs.Dock.Material;
+		ForceLightText = GlassMaterials.IsDarkTint((mat == null) ? null : mat.Tint);
+	}
+
 	private void RefreshStyle()
 	{
 		LightTheme = C.Prefs.Light;
@@ -163,9 +176,11 @@ public class ControlCenterWindow : GlassWindow
 		MotionEnabled = dock.MotionEnabled;
 		MotionLevel = dock.MotionLevel;
 		ConfigureGlass(dock);
-		// 控制中心跟随 Dock 透明度，但始终保留 10% 底与边框：
+		// 控制中心跟随 Dock 透明度，但保底可读：Dock 全透（无板）时若也跟到 0%，整个面板
+		// 只剩 10% 底，Wi-Fi/蓝牙/音量这些文字直接糊在壁纸上（用户报「看不清」）。
+		// 与右键菜单同一口径：最小 82%，保留一点玻璃感但字与卡片都能读。
 		// 统一透明度拉到 100%（Dock 全透无边框）时控制中心仍有可辨识的边缘
-		GlassPercent = Math.Max(10.0, dock.OpacityPercent);
+		GlassPercent = Math.Max(82.0, dock.OpacityPercent);
 		Polish.Apply(this, LightTheme);
 		accentColor = IconPacks.AccentColor(dock.Accent);
 		accentBrush = new SolidColorBrush(accentColor);

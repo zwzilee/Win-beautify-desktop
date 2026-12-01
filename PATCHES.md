@@ -542,3 +542,29 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
   `GlassBoard_fix5.exe` 1,820,672 B / `8050492937C032D3255DF13C6F5EE1AD8559CB8463CC0B814E211B53AB709081`；HEAD 均 200。
 - 脚本 `D:\Tentern\tmp\mk_release_fix5.ps1`、`D:\Tentern\tmp\pub_release_fix5.ps1`。
 - 装完实机重启验证：`VIDEOWALL web loaded ok=True`，`error.log` 不存在（无弹窗）。
+## 二十一、patch 018：控制中心看不清
+
+用户报：控制中心里按键弹出的选单、以及面板本身「有时候看不清楚」。
+
+### 根因（两处，都要改）
+1. `ControlCenterWindow.RefreshStyle()` 里 `GlassPercent = Math.Max(10.0, dock.OpacityPercent);`。
+   Dock 用的是全透（`Dock.OpacityPercent = 0`，无背景板），控制中心跟着取 0 之后被 10% 兜底，
+   整块面板只有一成底色，Wi-Fi / 蓝牙 / 音量这些字直接糊在动态壁纸上。与右键菜单对齐后改成
+   `Math.Max(82.0, dock.OpacityPercent)`（菜单同款 82% 口径）。
+2. 白字压白玻璃：`GlassWindow.TextBrush` 由 `DarkSurface => ForceLightText ?? GlassMaterials.DarkSurface(CurrentMaterial, LightTheme)`
+   决定，而 `GlassMaterials.DarkSurface` 是 `IsDarkTint(tint) || !light`。用户的 tint 是 `#FFFFFF`、
+   主题是深色 → 判成深色面 → 白字，压在白玻璃上等于看不见。
+
+### 改动
+- `ControlCenterWindow.cs`
+  - 新增 `protected override void ConfigureGlass(DockOptions options, MaterialOptions material = null)`：
+    `ForceLightText = GlassMaterials.IsDarkTint((mat == null) ? null : mat.Tint);`（`mat = material ?? C.Prefs.Dock.Material`）。
+    与 `BoardWindow`、右键菜单同一套判据：看 tint 亮度，不看主题。
+  - `RefreshStyle()`：`GlassPercent = Math.Max(82.0, dock.OpacityPercent);`。
+  - 构造函数里在 `BuildUi();` **之前**先调一次 `ConfigureGlass(C.Prefs.Dock);` ——`TextBlock` 在
+    创建时就把 `TextBrush` 的实例抓走了，之后再改 `DarkSurface` 不会回头刷新，必须先定字色再建控件。
+
+### 实测
+- `PrintWindow` 抓控制中心窗口（384×430，`%TEMP%\gb_cc3.png`）：标题「控制中心」、Wi-Fi、输出设备等
+  全部为深色字，压在 82% 白玻璃上清晰可读；`error.log` 无新增。
+- exe 1,820,672 B，已部署并 `--startup` 运行。
