@@ -401,4 +401,4 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 2. 真全屏：Edge `--start-fullscreen` → `13:47:55 gate fullscreen=1 reason=shell-busy:2` → `applied=mute` → `suspend ok=True`。
 3. 关闭全屏窗口：`13:47:59 fullscreen=0` → `applied=unmute` → `wake stage=direct audio="SA40,SA0"`
    （两个音频元素都在 playing，进度 40 秒），随后 6 秒内无再次静音。
-4. 最终构建 0 错误，exe 1,820,416 B，已覆盖程序目录并 `--startup` 重启。
+4. 最终构建 0 错误，exe 1,816,064 B，已覆盖程序目录并 `--startup` 重启。
