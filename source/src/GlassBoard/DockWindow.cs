@@ -1000,7 +1000,7 @@ public class DockWindow : GlassWindow
 				Native.Computer();
 			});
 		}
-		if (dock.ShowRecycle && !dock.Consolidate)
+		if (dock.ShowRecycle)
 		{
 			// 回收站：单击打开系统回收站窗口；把文件拖到图标上直接送入回收站（可恢复）
 			AddSystemButton("glassboard://dock/recycle", DockButton("recycle", null, () =>
@@ -1014,6 +1014,25 @@ public class DockWindow : GlassWindow
 			{
 				C.Board?.HideWithConsent();
 				Process.Start(new ProcessStartInfo("explorer.exe", "shell:RecycleBinFolder")
+				{
+					UseShellExecute = true
+				});
+			});
+		}
+		if (dock.ShowFolder)
+		{
+			// 文件夹：单击直接打开资源管理器（默认落点是用户主文件夹/快速访问）
+			AddSystemButton("glassboard://dock/folder", DockButton("folder", null, () =>
+			{
+				C.Board?.HideWithConsent();
+				Process.Start(new ProcessStartInfo("explorer.exe")
+				{
+					UseShellExecute = true
+				});
+			}, "文件夹", null, "folder"), () =>
+			{
+				C.Board?.HideWithConsent();
+				Process.Start(new ProcessStartInfo("explorer.exe")
 				{
 					UseShellExecute = true
 				});
@@ -2362,7 +2381,33 @@ public class DockWindow : GlassWindow
 				return runningImage;
 			}
 		}
+		if (kind == "folder")
+		{
+			return FolderGlyph(o.IconSize * 1.05);
+		}
 		return IconPacks.Glyph(kind, o.IconPack, o.Accent, TextBrush, o.IconSize * 1.05);
+	}
+
+	// 文件夹图标：内置图标包里没有同名条目，这里用同一套 24 系几何直接画，
+	// 颜色/尺寸/柔光与其它系统图标一致，右键「更换图标」仍可覆盖。
+	private FrameworkElement FolderGlyph(double size)
+	{
+		Grid grid = new Grid
+		{
+			Width = size,
+			Height = size
+		};
+		System.Windows.Shapes.Path body = new System.Windows.Shapes.Path
+		{
+			Data = Geometry.Parse("M 2,6.2 L 8.6,6.2 L 10.6,3.2 L 20,3.2 A 2,2 0 0 1 22,5.2 L 22,18.8 A 2,2 0 0 1 20,20.8 L 4,20.8 A 2,2 0 0 1 2,18.8 Z"),
+			Fill = TextBrush,
+			Stretch = Stretch.Uniform,
+			Width = size,
+			Height = size
+		};
+		grid.Children.Add(body);
+		ApplyGlyphBacklight(grid);
+		return grid;
 	}
 
 	private static readonly Dictionary<string, ImageSource> customSystemIconCache = new Dictionary<string, ImageSource>();
@@ -4048,6 +4093,7 @@ public class DockWindow : GlassWindow
 			"glassboard://dock/apps" => "应用面板",
 			"glassboard://dock/computer" => "此电脑",
 			"glassboard://dock/recycle" => "回收站",
+			"glassboard://dock/folder" => "文件夹",
 			"glassboard://dock/control" => "控制中心",
 			"glassboard://dock/settings" => "设置",
 			"glassboard://dock/power" => "电源",
@@ -4067,6 +4113,7 @@ public class DockWindow : GlassWindow
 			"glassboard://dock/apps" => "apps",
 			"glassboard://dock/computer" => "computer",
 			"glassboard://dock/recycle" => "recycle",
+			"glassboard://dock/folder" => "folder",
 			"glassboard://dock/control" => "control",
 			"glassboard://dock/settings" => "settings",
 			"glassboard://dock/power" => "power",

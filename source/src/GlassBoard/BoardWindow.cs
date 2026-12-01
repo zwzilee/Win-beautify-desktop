@@ -158,6 +158,15 @@ public class BoardWindow : GlassWindow
 		}
 	}
 
+	// 面板玻璃是「亮 tint + 高不透明度」时，右上角按钮与状态行必须用深色文字，
+	// 否则白字压白玻璃完全看不清。这里不看主题，直接按 tint 亮度决定。
+	protected override void ConfigureGlass(DockOptions options, MaterialOptions material = null)
+	{
+		base.ConfigureGlass(options, material);
+		string tint = ((material ?? C.Prefs.BoardMaterial) == null) ? null : (material ?? C.Prefs.BoardMaterial).Tint;
+		ForceLightText = GlassMaterials.IsDarkTint(tint);
+	}
+
 	public BoardWindow(Controller c)
 		: base(42.0)
 	{
@@ -2380,7 +2389,8 @@ public class BoardWindow : GlassWindow
 		TextBlock caption = new TextBlock
 		{
 			Text = a.Name,
-			Foreground = TextBrush,
+			// 文字颜色跟药丸底配对（黑底白字 / 白底深字），不跟面板 TextBrush 走
+			Foreground = LightTheme ? new SolidColorBrush(Color.FromRgb(20, 20, 26)) : new SolidColorBrush(Colors.White),
 			FontSize = 12.0,
 			TextAlignment = TextAlignment.Center,
 			TextTrimming = TextTrimming.CharacterEllipsis,

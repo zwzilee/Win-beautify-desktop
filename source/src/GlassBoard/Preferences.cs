@@ -86,6 +86,10 @@ public class Preferences
 	[DataMember]
 	public bool AutoDesktopImport = true;
 
+	// 启动时把「桌面上的文档/文件夹」补收进面板（会把用户删掉的图标又加回来）。
+	// 默认关闭：面板只收录用户手动加的 + 新出现的东西（DesktopWatcher 监听）。
+	public bool DesktopSyncOnStart = false;
+
 	[DataMember]
 	public bool UpdateDirectConnection;
 

@@ -54,6 +54,9 @@ public class DockOptions
 	[DataMember]
 	public bool ShowRecycle = true;
 
+	// 文件夹入口（打开资源管理器）
+	public bool ShowFolder = true;
+
 	// 收纳整合总开关：开启后此电脑/设置/电源/网络入口从 Dock 收起（收进应用面板与控制中心），
 	// 关闭后各独立开关照常生效
 	[DataMember]
@@ -154,6 +157,7 @@ public class DockOptions
 		ComputerStyle = 0;
 		ShowComputer = false;
 		ShowRecycle = true;
+		ShowFolder = true;
 		Consolidate = true;
 		ShowLabels = false;
 		ShowSeparator = true;

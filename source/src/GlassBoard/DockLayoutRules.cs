@@ -12,6 +12,9 @@ public static class DockLayoutRules
 
 	public const string Recycle = "glassboard://dock/recycle";
 
+	// 文件夹：直接打开资源管理器（与任务栏固定的「文件资源管理器」等价）
+	public const string Folder = "glassboard://dock/folder";
+
 	public const string ControlCenter = "glassboard://dock/control";
 
 	public const string Power = "glassboard://dock/power";
@@ -54,8 +57,11 @@ public static class DockLayoutRules
 			return o.ShowControlCenter;
 		case "glassboard://dock/computer":
 			return !folded && o.ShowComputer;
+		// 回收站与文件夹是常用快捷入口，不受「收纳整合」影响，开关独立
 		case "glassboard://dock/recycle":
-			return !folded && o.ShowRecycle;
+			return o.ShowRecycle;
+		case "glassboard://dock/folder":
+			return o.ShowFolder;
 		case "glassboard://dock/running":
 			return o.ShowRunningList;
 		case "glassboard://dock/settings":

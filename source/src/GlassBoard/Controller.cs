@@ -505,7 +505,7 @@ public class Controller
 				Toggle(force: true);
 				Import();
 			}
-			else
+			else if (Prefs.DesktopSyncOnStart)
 			{
 				// 已导入过的老用户：每次启动补收桌面新增的文件夹/图片/文档（已存在的跳过，已移除的不再加回）。
 				// 桌面枚举是 UI 线程上的毫秒级重活，开机时降到 Background 优先级执行，让 Dock 交互先就绪。

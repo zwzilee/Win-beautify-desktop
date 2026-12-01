@@ -454,3 +454,23 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 - 两个资产 HEAD 请求均 200，可下载。
 - 打包要点：zip 里 `DefaultConfig.json.done` 还原成 `DefaultConfig.json`（新装用户走推荐配置引导）；
   排除 `*.pdb`、`source/`、`dist/`、`docs/`、`_backup/`；打包前 exe 若在运行需从 `dist\` 复制一份再上传。
+## 十五、patch 014：面板清空 + 深色字 + Dock 文件夹/回收站 + 新增软件自动进面板
+
+用户要求（2026-12-01）：删掉启动台里的所有图标做初始化；右上角白字压白玻璃看不清，改深色字；Dock 上加「文件夹」「回收站」两个入口；新装的软件自动进启动台。
+
+### 改动
+- **面板文字颜色按玻璃底色决定**（`BoardWindow.cs`）：新增 `ConfigureGlass` 重写，`ForceLightText = GlassMaterials.IsDarkTint(tint)`。原来 `GlassMaterials.DarkSurface` 是 `IsDarkTint(tint) || !light`，深色主题恒为白字，而 tint 是 `#FFFFFF`、面板 88% 不透明 → 白字压白玻璃。磁贴标签的文字色改成跟「药丸底」配对（黑底白字 / 白底深字），不跟着面板走。
+- **Dock 增加文件夹入口**（`DockLayoutRules.cs` / `DockOptions.cs` / `DockWindow.cs`）：
+  - 新常量 `Folder = "glassboard://dock/folder"`，`DockOptions.ShowFolder = true`；
+  - `DockButton("folder", null, …)` 必须传 `glyphKind: "folder"`，否则 `"folder"` 会被当成文字画出来（第一次就是画出了 fold 四个字母）；
+  - 图标 `FolderGlyph(double size)` 用 24 系几何路径自绘，配色沿用 `TextBrush` + `ApplyGlyphBacklight` 柔光，与其它线条图标一致；
+  - 不能把 folder 塞进 `DockLayoutRules.SystemKeys`——`ArrangeDockItems()` 里已经有一段「文件夹聚合按钮固定排最后」的 `tail` 逻辑，两处都加会让同一个 Button 被 `Items.Children.Add` 两次，抛 `System.ArgumentException: 指定的 Visual 已经是另一个 Visual 的子级`（第一次构建就是这么崩的）。
+- **回收站不再被「收纳整合」吃掉**：`Visible` 里 `recycle` 从 `!folded && o.ShowRecycle` 改成 `o.ShowRecycle`。
+- **启动时的桌面补收默认关闭**（`Preferences.cs` / `Controller.cs`）：新增 `public bool DesktopSyncOnStart = false;`，`desktop-sync` 步骤里 `else` 改成 `else if (Prefs.DesktopSyncOnStart)`。原来每次开机都会把桌面上所有文档/文件夹补进面板，用户在面板里删掉的图标下次开机又被加回来（`removed.json` 的墓碑还会被 `RemovalRules.ReconcileActive` 清掉）。关掉后：
+  - 面板保持用户删完的样子；
+  - 新出现的快捷方式仍由 `DesktopWatcher` 自动收录（`AutoDesktopImport` 默认 true）。
+
+### 实测
+- 面板清空后重启 3 次仍为 0 个入口；运行中往桌面放一个 `.lnk`，7 秒内自动出现在面板（`layout.json` 的 `Apps` 从 0 → 1）。
+- Dock 现在从右往左：应用面板 / 此电脑 / 控制中心 / 回收站 / 文件夹（`PrintWindow` 抓图 `%TEMP%\gb_dock_v2.png`）。
+- 面板截图 `%TEMP%\gb_board_v2.png`：右上角「+ 批量添加 / 多选 / ⚙ / … / ×」与底部状态行都是深色字，白玻璃上清晰。
