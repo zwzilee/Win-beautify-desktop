@@ -26,6 +26,12 @@ public static class VideoWallpaper
 
 	private static bool currentMuted;
 
+	// 全屏应用（游戏/视频/桌面共享）在前台时壁纸音频让位：WebView2 整体静音，
+	// 退出全屏后恢复用户设定的音量/静音状态。见 EnsureAudioGate。
+	private static bool audioGated;
+
+	private static System.Windows.Threading.DispatcherTimer audioGate;
+
 	private static System.Windows.Threading.DispatcherTimer watchdog;
 	private static int kickedCount;
 	private static Action<string> lastStatus;
@@ -98,6 +104,7 @@ public static class VideoWallpaper
 			AttachToDesktop(window);
 			attached = true;
 			EnsureWatchdog();
+			EnsureAudioGate();
 		}
 		catch (Exception ex)
 		{
@@ -236,6 +243,49 @@ public static class VideoWallpaper
 		{
 		}
 		return false;
+	}
+
+	// 全屏让位：前台出现全屏窗口（无边框全屏游戏、全屏视频、远程桌面）时把壁纸音频整体静音，
+	// 退出后恢复。用 CoreWebView2.IsMuted（浏览器级）而不是逐个 <video>/<audio> 设 muted：
+	// 网页壁纸（Live2D 等）的音频常由 Web Audio / 动态创建的元素播放，逐个元素设置漏得到处都是。
+	// 轮询而不是挂事件钩子：FullscreenState.Active() 是句柄快照判断，成本极低（每 1.5 秒一次）。
+	private static void EnsureAudioGate()
+	{
+		if (audioGate != null)
+		{
+			return;
+		}
+		audioGate = new System.Windows.Threading.DispatcherTimer
+		{
+			Interval = TimeSpan.FromSeconds(1.5)
+		};
+		audioGate.Tick += delegate
+		{
+			try
+			{
+				if (Program.Exiting)
+				{
+					return;
+				}
+				bool fullscreen = FullscreenState.Active();
+				if (fullscreen != audioGated)
+				{
+					audioGated = fullscreen;
+					Store.Trace("VIDEOWALL audio gate fullscreen=" + (audioGated ? "1" : "0"));
+				}
+				VideoWindow current = window;
+				if (current != null && !current.IsDisposed)
+				{
+					// 幂等：页面可能刚重建（网页壁纸音频对象是新建的），每拍都重申一次
+					current.SetAudioGated(audioGated);
+				}
+			}
+			catch (Exception ex)
+			{
+				Store.Trace("VIDEOWALL audio gate error: " + ex.GetType().Name);
+			}
+		};
+		audioGate.Start();
 	}
 
 	// 保活看护：Wallpaper Engine 等动态壁纸软件启动/重启时会清理 WorkerW 内的外来窗口
@@ -586,6 +636,10 @@ public class VideoWindow
 
 	private bool muted;
 
+	private bool audioGated;
+
+	private object gateAppliedTo;
+
 	public bool IsDisposed
 	{
 		get
@@ -902,6 +956,26 @@ public class VideoWindow
 		web = null;
 	}
 
+	// 全屏让位标志（由 VideoWallpaper.EnsureAudioGate 周期驱动）：命中时静音，与用户静音设置取或
+	public void SetAudioGated(bool value)
+	{
+		if (audioGated == value)
+		{
+			// 页面重建（网页壁纸重新导航）后 IsMuted 会随新 CoreWebView2 复位，需要重新落一次；
+			// 用 CoreWebView2 实例比对，避免每秒重复注入脚本。
+			if (value && web != null && web.CoreWebView2 != null && !stopped && !object.ReferenceEquals(gateAppliedTo, web.CoreWebView2))
+			{
+				gateAppliedTo = web.CoreWebView2;
+				ApplyVolume();
+			}
+			return;
+		}
+		audioGated = value;
+		gateAppliedTo = (web != null) ? web.CoreWebView2 : null;
+		Store.Trace("VIDEOWALL audio gate applied=" + (value ? "mute" : "unmute"));
+		ApplyVolume();
+	}
+
 	public void SetVolume(double volumePct, bool mutedFlag)
 	{
 		volume = Math.Max(0.0, Math.Min(1.0, volumePct / 100.0));
@@ -917,8 +991,19 @@ public class VideoWindow
 			{
 				return;
 			}
+			bool silent = muted || audioGated;
+			// 浏览器级静音：对 Web Audio、动态创建的元素、跨域音频都生效
+			try
+			{
+				web.CoreWebView2.IsMuted = silent;
+			}
+			catch (Exception muteEx)
+			{
+				Store.Trace("VIDEOWALL mute failed: " + muteEx.GetType().Name);
+			}
 			string vol = volume.ToString(System.Globalization.CultureInfo.InvariantCulture);
-			web.CoreWebView2.ExecuteScriptAsync("try{var v=document.getElementById('v');if(v){v.volume=" + vol + ";v.muted=" + (muted ? "true" : "false") + ";v.play();}}catch(e){}");
+			string flag = (silent ? "true" : "false");
+			web.CoreWebView2.ExecuteScriptAsync("try{var m=" + flag + ";var vol=" + vol + ";var all=document.querySelectorAll('audio,video');for(var i=0;i<all.length;i++){try{all[i].volume=vol;all[i].muted=m;}catch(e2){}}var v=document.getElementById('v');if(v){v.volume=vol;v.muted=m;if(!m&&v.play){v.play();}}}catch(e){}");
 		}
 		catch
 		{

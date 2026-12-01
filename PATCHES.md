@@ -312,3 +312,30 @@ Live2D 的触摸区（PIXI `eventMode="static"` 的 Graphics）因此永远不�
 （自绘测试页计数会涨），但点不到人物上。补：同一钩子里同时转发 `WM_MOUSEMOVE`（不记日志），
 按下/抬起之前先有位置信息。修好后实测点击头部热区弹出对话「嘿嘿，老师，吓了一跳吗？」。
 壁纸的触摸区描边已改为 alpha 0.01（肉眼不可见、命中照常）。
+## 九、patch 009：全屏应用时壁纸音频让位
+
+### 症状
+像常驻播放器的动态壁纸（视频型、网页型都算）会在用户全屏玩游戏/看全屏视频时继续出声，
+戴着耳机时尤其明显：游戏声音被壁纸 BGM 盖住。
+
+### 根因
+`VideoWallpaper` 只在启动时按 `Wallpaper.VideoMuted` / `VideoVolume` 落一次音量，
+之后没有任何「前台是全屏应用吗」的判断；`FullscreenState.Active()` 这个已有工具只被
+灵动岛与玻璃抑制用到，壁纸层没接。另外网页型壁纸的音频常由 Web Audio / 动态创建的元素播放，
+逐个 `<video>` 设 `muted` 会漏。
+
+### 改动（`source/src/GlassBoard/VideoWallpaper.cs`）
+- 新增静态 `EnsureAudioGate()`：`DispatcherTimer` 每 1.5 秒跑一次 `FullscreenState.Active()`，
+  状态变化时记 `VIDEOWALL audio gate fullscreen=1|0` 并驱动 `VideoWindow.SetAudioGated`。
+- `VideoWindow` 增加 `audioGated` / `gateAppliedTo` 字段与 `SetAudioGated(bool)`；
+  命中时 `ApplyVolume()` 走「浏览器级静音」`CoreWebView2.IsMuted = muted || audioGated`
+  ——对 Web Audio、动态元素、跨域音频一律生效，同时保留原有 `#v`/全量媒体元素音量脚本。
+- 页面重建（网页壁纸重新导航）会生成新的 `CoreWebView2`，`gateAppliedTo` 比对实例后重新落一次静音。
+
+### 实测（Win11 26200）
+1. 注入式验证链路：`%TEMP%\gb_force_fullscreen` 哨兵文件（临时 TESTHOOK，验证后已删）→
+   `audio gate fullscreen=1` + `applied=mute`；删哨兵 4 秒后 `fullscreen=0` + `applied=unmute`。
+2. 真实全屏：`msedge --start-fullscreen --new-window file:///.../webtest.html` →
+   `13:06:59 audio gate fullscreen=1 / applied=mute`；F11 退出全屏 →
+   `13:07:27 applied=unmute`，再进全屏又 `13:07:30 fullscreen=1 / applied=mute`。
+   两个方向都命中，用户设定 `VideoMuted=false` 时恢复出声，`=true` 时保持静音。
